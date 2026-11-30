@@ -1,7 +1,7 @@
 # Working on this fork
 
-Read CONTRIBUTING.md, CLAUDE.md and docs/design.md before changing code. This
-file supplements their layering, terminology, test and contribution rules.
+Read CONTRIBUTING.md and docs/design.md before changing code. This file
+supplements their layering, terminology, test and contribution rules.
 
 - Record requested behaviour as grouped checkboxes in INTENDED-CHANGES.md before
   implementation; tick only after implementation and relevant validation.

@@ -429,9 +429,9 @@ pub fn rows_drawn(screen: &[u8]) -> Vec<String> {
 /// whole.
 ///
 /// **This is what says a window is up**, and it names the bead the window is
-/// *over* rather than the one it was opened on. `CLAUDE.md`'s paragraph on
-/// pty tests has why that distinction is the whole of an absence assertion
-/// here.
+/// *over* rather than the one it was opened on. `CONTRIBUTING.md`'s Terminal
+/// tests section explains why that distinction is the whole of an absence
+/// assertion here.
 pub fn window_over(screen: &[u8]) -> Option<String> {
     let top = rows_drawn(screen).into_iter().next()?;
     let (_, title) = top.split_once('┌')?;

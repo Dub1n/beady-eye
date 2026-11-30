@@ -1,5 +1,17 @@
 # Intended changes: compact trees and passive agent activity
 
+## Consolidated contributor guidance
+
+- [x] Guidance: fold every unique current working note into CONTRIBUTING.md,
+  preserving the fork history policy, upstream boundaries and test rules.
+- [x] References: remove tracked CLAUDE.md, update live fork references and
+  relative links/anchors, and retain accurate historical and upstream references.
+- [x] Verification: validate the isolated documentation scope, retained guidance,
+  links/anchors and whitespace for normal fork-main fast-forward publication.
+  All checks pass, including Cargo formatting; Rust changes are doc comments
+  only. Nix and contribution commands are unavailable. Cargo tests and Clippy
+  are not rerun for this documentation-only change; no CI verdict is claimed.
+
 ## Fork maintainer integration workflow
 
 - [x] Investigation: read the fork instructions and shared upstream contribution

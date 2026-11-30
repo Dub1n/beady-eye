@@ -40,13 +40,14 @@ combine unrelated features, changed defaults and test-fixture adaptations.
 
 ## Contribution requirements and shared readiness gate
 
-Read the current upstream versions of [CONTRIBUTING.md](CONTRIBUTING.md),
-[CLAUDE.md](CLAUDE.md) and [docs/design.md](docs/design.md) in the clean upstream
-worktree. The fork-specific overrides at the top of our design/configuration docs
-are not upstream policy. The upstream copies are also available at
+Read the current upstream versions of
 [CONTRIBUTING.md](https://github.com/CodeForBreakfast/beady-eye/blob/main/CONTRIBUTING.md),
 [CLAUDE.md](https://github.com/CodeForBreakfast/beady-eye/blob/main/CLAUDE.md) and
-[design.md](https://github.com/CodeForBreakfast/beady-eye/blob/main/docs/design.md).
+[docs/design.md](https://github.com/CodeForBreakfast/beady-eye/blob/main/docs/design.md)
+in the clean upstream worktree. The fork-specific overrides at the top of our
+design/configuration docs are not upstream policy. This fork consolidates its
+working notes in [CONTRIBUTING.md](CONTRIBUTING.md); that does not change which
+upstream instructions an extraction must follow.
 
 Apply the following to **every** proposal:
 
