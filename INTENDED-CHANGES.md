@@ -1,5 +1,18 @@
 # Intended changes: compact trees and passive agent activity
 
+## Fork maintainer integration workflow
+
+- [x] Investigation: read the fork instructions and shared upstream contribution
+  gate; verify the fork destination and preserve unrelated checkout/index work.
+- [x] Implementation: align AGENTS.md, CONTRIBUTING.md and CLAUDE.md on a safe
+  single-maintainer main checkout, verified fast-forward publication, useful
+  history, optional review and isolation, with upstream rules unchanged.
+- [x] Verification: inspect the isolated documentation diff, check policy
+  consistency and local links, and report unavailable contribution checks.
+  Documentation scope, whitespace, links/anchors and policy consistency pass.
+  Nix and contribution commands are unavailable; Cargo tests and Clippy are
+  not rerun for this documentation-only change. Upstream readiness is unchanged.
+
 ## Executable work test proxy
 
 - [x] Preserve the existing test proxy bytes and make its shebang executable

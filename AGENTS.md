@@ -24,8 +24,18 @@ file supplements their layering, terminology, test and contribution rules.
 - Validate changed behaviours, Cargo formatting, tests and clippy. Run the Nix
   contribution checks when available; report unavailable checks explicitly.
   Empty GitHub check results are not a green CI verdict.
-- Changes reach this fork's main through a squash-merged PR. Do not submit or
-  message upstream without explicit authorization. Keep upstream proposals
+- For this single-maintainer fork, use the standard main checkout by default,
+  syncing safely to origin/main with a fast-forward only when existing work is
+  unaffected. Publish verified commits directly by fast-forward, preserving useful
+  history. Use branches/worktrees for overlapping work, isolation, QA/CI/builds
+  or review. Integrate with a fast-forward or regular merge to retain meaningful
+  commits; use a PR when review, CI, audit or hosting requirements make it useful.
+  Squash only noisy fixups or a coherent change whose intermediate history has
+  no value, never automatically because branches are combined. Rebase unpublished
+  work only when useful. Never force-push, rewrite shared history, discard others'
+  work or auto-stash it. See CONTRIBUTING.md for fork and upstream policies.
+- Do not submit or message upstream without explicit authorization. Upstream PR,
+  squash-merge and validation rules remain intact. Keep upstream proposals
   independently reviewable, with upstream defaults preserved unless agreed.
 - Build/install the viewer through sh herdr/build.sh. Do not restart or control
   the user's Herdr panes. Reopening the viewer loads the newly installed binary.

@@ -67,12 +67,33 @@ is not there. Adding one there is how you add one.
 subject` reads your pull request's title, and a title is nowhere in the source a
 flake check can see. The next section is that job's rule.
 
-## Opening a pull request
+## Working on this fork
 
-Everything reaches `main` through a pull request, squash-merged.
+This single-maintainer fork uses the standard `main` checkout by default. Sync
+it safely to `origin/main` with a fast-forward only when existing work is
+unaffected. Publish verified commits directly with a fast-forward push and keep
+useful history. The validation requirements above still apply.
+
+Use branches/worktrees for overlapping work, isolation, QA/CI/builds or review.
+Integrate with a fast-forward or regular merge to preserve meaningful commits.
+A pull request is optional when useful for review, CI or audit, or required by
+hosting rules. Squash noisy fixups or a coherent change whose intermediate
+history has no value; combining branches does not itself call for a squash.
+Rebase unpublished work only when useful. Never force-push, rewrite shared
+history, discard others' work or auto-stash it.
+
+Use the conventional subject rules below for retained fork commits and PR
+titles. For a regular merge, describe the integration in its commit message;
+for a squash, the PR title and body become the commit subject and body.
+
+## Opening an upstream pull request
+
+Upstream contributions still reach `main` through a pull request, squash-merged.
+Follow the [shared readiness gate](PROPOSED-PRS.md#contribution-requirements-and-shared-readiness-gate)
+and obtain explicit authorization before submitting or messaging upstream.
 
 **The title becomes the commit subject.** It is the only line of your branch that
-`main` keeps, and CI refuses one that is not a conventional commit:
+upstream `main` keeps, and CI refuses one that is not a conventional commit:
 
     type(scope): description
 

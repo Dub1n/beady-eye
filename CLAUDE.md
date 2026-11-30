@@ -103,17 +103,37 @@ cannot observe it, and passes. What says a window is up is `window_over`
 answering at all, and what says *which* bead it is over is the id it hands
 back.
 
-## PR policy
+## Fork integration policy
 
-Changes reach `main` through a pull request, squash-merged — nothing is pushed
-to `main` directly. The pull request is what puts CI in front of a change
-before the branch everyone else works from carries it.
+For this single-maintainer fork, use the standard `main` checkout by default.
+Sync safely to `origin/main` by fast-forward only when existing work is
+unaffected. Publish verified commits directly by fast-forward, preserving useful
+history. All building, testing and validation requirements above still apply.
+
+Use branches/worktrees for overlapping work, isolation, QA/CI/builds or review.
+Choose a fast-forward or regular merge to keep meaningful commits. A PR is
+optional when useful for review, CI or audit, or required by hosting rules.
+Squash only noisy fixups or a coherent change whose intermediate history has
+no value, never automatically when combining branches. Rebase unpublished work
+only when useful. Never force-push, rewrite shared history, discard others'
+work or auto-stash it.
+
+Use the subject rules below for retained fork commits and PR titles. Describe
+a regular merge's integration in its commit message; a squash uses the PR title
+and body as the commit subject and body. See [CONTRIBUTING.md](CONTRIBUTING.md).
+
+## Upstream PR policy
+
+Upstream changes still reach `main` through a pull request, squash-merged. Follow
+[the shared readiness gate](PROPOSED-PRS.md#contribution-requirements-and-shared-readiness-gate).
+Do not submit or message upstream without explicit authorization. The pull
+request puts CI in front of a change before upstream `main` carries it.
 
 ### The subject
 
-The pull request's **title** becomes the commit subject, because the merge is a
-squash — so it is the only line of the branch `main` keeps. The branch's own
-commit messages are squashed away, but they stay reachable on GitHub after the
+The upstream pull request's **title** becomes the commit subject, because the
+merge is a squash — so it is the only line of the branch upstream `main` keeps.
+The branch's own commit messages are squashed away, but they stay reachable on GitHub after the
 merge, so they are read as well. Write the title as a conventional commit:
 
     type(scope): description
