@@ -7,6 +7,15 @@ The fork can continue evolving while individual proposals are prepared.
 
 ## Fork-only integration: guarded checks and opt-in recording
 
+The work test proxy must retain executable mode when fixtures invoke it through
+a symlink; its source bytes and production defaults are unchanged. This repair
+depends only on the existing optional work test helper and can be extracted
+with that helper, independently of coordinator or writer changes. A disposable
+invented-store check reproduced EACCES before the mode repair and passed the
+same exact show invocation afterward, with unchanged store and source bytes.
+This is local fixture evidence. Full contribution CI and upstream scope review
+remain required before merge; no live runtime qualification is implied.
+
 Keep the optional [writer](docs/work-integration.md), project policy and
 OmO work adapter independent from the passive viewer. A sealed archive
 protects the archived copies; it does not freeze the checkout. Qualify

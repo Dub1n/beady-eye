@@ -1,5 +1,12 @@
 # Intended changes: compact trees and passive agent activity
 
+## Executable work test proxy
+
+- [x] Preserve the existing test proxy bytes and make its shebang executable
+  when fixture callers invoke it through a symlink.
+- [x] Validate direct symlink execution against an invented disposable store
+  without contacting a real tracker.
+
 ## Optional OmO Native worker nicknames
 
 - [x] Read a display-only nickname from an already linked native task record;
