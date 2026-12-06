@@ -25,6 +25,22 @@ and compatibility with existing work records. Keep the capture scheduler
 fork-side; reports consume observations, not a reconstructed activity log.
 No upstream submission is implied by publishing these sources in the fork.
 
+### OmO asynchronous session startup (fork-side)
+
+Await the full session branch before restoring the existing guard marker.
+The adapter accepts synchronous and Promise-returning hosts. A newer session
+or shutdown invalidates a pending startup read. The fix depends only on the
+optional work adapter; it changes no viewer defaults, work records, or host
+settings contract.
+
+The dispatch tests cover persisted guard state after permission revocation
+and a session replaced while its branch is still loading. The real
+stopped-owner replacement test uses writable Linux tmpfs when available and
+no temporary directory is configured. This avoids Dolt's slow initial
+disk flushes without changing the deadlines or its stale-write, callback,
+and acceptance assertions. Upstream extraction and the shared contribution
+gate remain separate.
+
 Reviewed on 2026-11-14 against upstream
 `6cebfddd045ee6468ed06b6deb77b4748d536a3d` and fork
 `a4098292bd9b61e9557b1b5f89400c4fc30e1f7a` (0.42.2). Upstream's current head matched

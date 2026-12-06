@@ -33,6 +33,12 @@ Run the callback tests from the fork root:
 node --test adapters/omo-work/test/*.test.mjs
 ```
 
+The stopped-owner replacement test also runs real Beads with an embedded
+Dolt store. On Linux, it uses writable `/dev/shm` when mounted as tmpfs and
+no temporary directory is configured, so disk flushes during schema setup
+do not interfere with the recovery test. Set `TMPDIR` to choose a different
+parent.
+
 The guarded hook and tool shape derive from QR-Clip's `tools/omo-beads.mjs`
 and native package entry at `ad0bc9a`, rechecked against `efa80d1`. These
 copies are licensed under [Apache-2.0](../../LICENSE); see the

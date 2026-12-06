@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { constants } from "node:fs";
+import { access, mkdir, mkdtemp, readFile, realpath, rm, statfs, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -12,9 +13,26 @@ import { execute, host, launch, result, task } from "./host.mjs";
 const exec = promisify(execFile);
 const sha256 = bytes => createHash("sha256").update(bytes).digest("hex");
 
+async function fixtureTempDir() {
+  if (process.platform === "linux" && !["TMPDIR", "TMP", "TEMP"].some(key => process.env[key])) {
+    // Dolt syncs each schema migration. Keep those real writes off slow disks
+    // for this disposable fixture, without changing its deadlines or durability settings.
+    const sharedMemory = "/dev/shm";
+    try {
+      if ((await statfs(sharedMemory)).type === 0x01021994) { // Linux TMPFS_MAGIC
+        await access(sharedMemory, constants.W_OK | constants.X_OK);
+        return sharedMemory;
+      }
+    } catch (error) {
+      if (!["ENOENT", "ENOTDIR", "EACCES", "EPERM", "EROFS"].includes(error?.code)) throw error;
+    }
+  }
+  return tmpdir();
+}
+
 test("stopped-owner recovery fences delayed receipt writes and callbacks while a replacement earns acceptance",
   { timeout: 60_000 }, async t => {
-    const root = await mkdtemp(join(await realpath(tmpdir()), "bdi-work-replacement-"));
+    const root = await mkdtemp(join(await realpath(await fixtureTempDir()), "bdi-work-replacement-"));
     t.after(() => rm(root, { recursive: true }));
     const cwd = join(root, "harbor");
     const policyDir = join(root, ".config", "beady-eye");

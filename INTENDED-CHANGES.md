@@ -1,5 +1,14 @@
 # Intended changes: compact trees and passive agent activity
 
+## OmO session startup compatibility
+
+- [x] Load the full session branch on both synchronous and asynchronous hosts,
+  preserving recorded guard state and ignoring superseded startup reads.
+- [x] Keep the real stopped-owner replacement test within its existing
+  deadlines by using disposable tmpfs storage where available. Respect an
+  explicitly configured temporary directory and retain the same receipt and
+  acceptance assertions.
+
 ## Consolidated contributor guidance
 
 - [x] Guidance: fold every unique current working note into CONTRIBUTING.md,
