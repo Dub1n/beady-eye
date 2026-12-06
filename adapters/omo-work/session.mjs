@@ -9,6 +9,7 @@ const activeEntry = "qrclip-beads-active";
 export function registerSession(pi) {
   const policyPath = join(homedir(), ".config", "beady-eye", "work-policy.json");
   let live;
+  let startup;
 
   function current(ctx) {
     if (!live || live.actor !== ctx.sessionManager.getSessionId() || live.cwd !== ctx.cwd) {
@@ -49,13 +50,23 @@ export function registerSession(pi) {
   }
 
   pi.on("session_start", async (_event, ctx) => {
+    const started = Symbol();
+    startup = started;
     const actor = ctx.sessionManager.getSessionId();
     const previous = live;
     live = undefined;
     if (typeof actor !== "string" || !actor || actor.length > 160) return;
     const sameSession = previous?.actor === actor;
-    const recorded = (sameSession && previous.recorded) || ctx.sessionManager.getFullBranch().some(entry =>
-      entry.type === "custom" && entry.customType === activeEntry && entry.data?.session === actor);
+    let recorded;
+    try {
+      recorded = (sameSession && previous.recorded) ||
+        (await ctx.sessionManager.getFullBranch()).some(entry =>
+          entry.type === "custom" && entry.customType === activeEntry && entry.data?.session === actor);
+    } catch (error) {
+      if (startup !== started) return;
+      throw error;
+    }
+    if (startup !== started) return;
     const state = { actor, cwd: ctx.cwd, guarded: recorded || (sameSession && previous.guarded),
       project: sameSession ? previous.project : null, recorded };
     live = state;
@@ -67,7 +78,10 @@ export function registerSession(pi) {
       // Later calls resolve policy again and surface the error at their own boundary.
     }
   });
-  pi.on("session_shutdown", () => { live = undefined; });
+  pi.on("session_shutdown", () => {
+    startup = undefined;
+    live = undefined;
+  });
 
   pi.on("before_agent_start", async (_event, ctx) => {
     try {

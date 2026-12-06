@@ -7,6 +7,15 @@ viewer does not start gates, mutate a tracker or require agents to register.
 
 ## Installation
 
+The optional OmO work adapter restores its session guard from the full
+session branch on both synchronous and asynchronous hosts. After changing a
+verified package pin, reopen or reload OmO at a safe boundary; already-running
+sessions still have their loaded extension. OmO's source-build gateway
+migration warning is separate from adapter startup: use a separate
+`OMO_CODING_AGENT_DIR` to run a source build without upgrading the shared
+profile's gateway. The isolated profile has its own settings and session
+history. No viewer setting or default changes.
+
 Register the [optional observer](../adapters/omo-observer/README.md) separately
 from the [work writer](work-integration.md). Build and verify one local
 release as described in [local work distribution](local-work-distribution.md).
