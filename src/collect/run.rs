@@ -28,6 +28,8 @@ pub enum FailureKind {
     Auth,
     /// The tracker did not answer, or answered in a way we cannot place.
     Unavailable,
+    /// bd explicitly reported that it could not reach the Dolt server.
+    DoltUnreachable,
     /// What the command was asked about is not there.
     Gone,
     /// It is there, but too busy to answer; the same command may work later.
@@ -124,6 +126,7 @@ const NOT_KNOWN: [&str; 3] = [
 /// credential command or direnv says the same words to a flag it lacks, and
 /// neither is answered by a newer bd.
 const BD: &str = "bd";
+const HERDR: &str = "herdr";
 
 /// The one program a rate limit is reported by.
 const GH: &str = "gh";
@@ -475,6 +478,15 @@ impl RunFailure {
                 FailureKind::Auth,
                 format!("{program} was refused the tracker's credential"),
             )
+        } else if program == BD
+            && said.lines().any(|line| {
+                line.starts_with("error: failed to open database: dolt server unreachable at ")
+            })
+        {
+            (
+                FailureKind::DoltUnreachable,
+                "bd could not reach the Dolt server".to_string(),
+            )
         } else if NO_ANSWER.iter().any(|phrase| said.contains(phrase)) {
             (
                 FailureKind::Unavailable,
@@ -625,9 +637,20 @@ impl Runner for RealRunner {
         cwd: Option<&Path>,
         env: &Env,
     ) -> Result<String, Box<Printed>> {
-        let out = told(program, args, cwd, env)
-            .output()
-            .map_err(|e| Printed::nothing(RunFailure::could_not_start(program, cwd, env, &e)))?;
+        let herdr_path = (program == HERDR && std::env::var_os("HERDR_SOCKET_PATH").is_some())
+            .then(|| std::env::var("HERDR_BIN_PATH").ok())
+            .flatten()
+            .filter(|path| Path::new(path).is_absolute());
+        let executable = herdr_path.as_deref().unwrap_or(program);
+        let out = told(executable, args, cwd, env).output().map_err(|e| {
+            Printed::nothing(if herdr_path.is_some() {
+                // Herdr named its executable. A stale hint is a discovery
+                // failure, not evidence that there is no Herdr session.
+                RunFailure::unstartable(program, e)
+            } else {
+                RunFailure::could_not_start(program, cwd, env, &e)
+            })
+        })?;
         if !out.status.success() {
             return Err(Box::new(Printed {
                 failure: RunFailure::from_exit(
@@ -877,7 +900,8 @@ pub mod testing {
     pub fn every_failure_kind() -> impl Iterator<Item = FailureKind> {
         std::iter::successors(Some(FailureKind::Auth), |kind| match kind {
             FailureKind::Auth => Some(FailureKind::Unavailable),
-            FailureKind::Unavailable => Some(FailureKind::Gone),
+            FailureKind::Unavailable => Some(FailureKind::DoltUnreachable),
+            FailureKind::DoltUnreachable => Some(FailureKind::Gone),
             FailureKind::Gone => Some(FailureKind::Busy),
             FailureKind::Busy => Some(FailureKind::NotInstalled),
             FailureKind::NotInstalled => Some(FailureKind::Unstartable),
@@ -1091,7 +1115,7 @@ mod tests {
         }
         assert_eq!(
             RunFailure::from_exit("bd", Some(1), UNREACHABLE).kind,
-            FailureKind::Unavailable
+            FailureKind::DoltUnreachable
         );
     }
 
@@ -1153,7 +1177,6 @@ mod tests {
     fn placing_cobras_refusal_moves_no_other_failure() {
         let placed = [
             (REFUSED, FailureKind::Auth),
-            (UNREACHABLE, FailureKind::Unavailable),
             (EMBEDDED, FailureKind::Unsupported),
             (NO_SUCH_PANE, FailureKind::Gone),
             (PANE_BUSY, FailureKind::Busy),
@@ -1163,6 +1186,14 @@ mod tests {
         for (said, expected) in placed {
             assert_eq!(classified(said).kind, expected, "on {said:?}");
         }
+    }
+
+    #[test]
+    fn only_bd_reports_dolt_connectivity_and_discards_the_endpoint() {
+        let failure = RunFailure::from_exit("bd", Some(1), UNREACHABLE);
+        assert_eq!(failure.kind, FailureKind::DoltUnreachable);
+        assert!(!failure.detail.contains("nosuchhost.invalid"));
+        assert_eq!(classified(UNREACHABLE).kind, FailureKind::Unavailable);
     }
 
     /// bd's failures name the database and the user it authenticated as.

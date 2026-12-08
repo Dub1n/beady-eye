@@ -36,7 +36,9 @@ herdr plugin install Dub1n/beady-eye
 Bind `dub1n.beady-eye.open` to a free command key in Herdr's config. To use a
 local checkout, run `sh herdr/build.sh` and `herdr plugin link .`; a linked plugin
 skips build steps, so rebuild after source changes. The plugin uses `bin/bdi`,
-not a potentially different `bdi` on PATH. Standalone installation:
+not a potentially different `bdi` on PATH. Reopen an existing viewer pane
+after rebuilding; the process already in the pane does not update in place.
+Standalone installation:
 
 ```sh
 cargo install --git https://github.com/Dub1n/beady-eye --locked
@@ -44,6 +46,71 @@ cargo install --git https://github.com/Dub1n/beady-eye --locked
 
 This installation needs no additional agent instructions. Existing upstream
 Homebrew/crates.io/releases are upstream builds and do not contain these changes.
+
+### Restore after WSL or Herdr restarts
+
+The plugin launcher appends `$HOME/.local/bin` to the inherited PATH without
+sourcing shell profiles. Inside a Herdr session, BDI uses the absolute
+`HERDR_BIN_PATH` supplied by Herdr for agent discovery, even if `herdr` is not
+on PATH. Per-project Beads environments still take precedence for tracker reads.
+
+To restore a project-local Beads SQL server before launching Herdr or OmO, use
+the optional wrapper from the beady-eye checkout:
+
+```sh
+sh herdr/with-beads.sh /absolute/path/to/ferry herdr
+sh herdr/with-beads.sh /absolute/path/to/ferry omo
+```
+
+Arguments after `herdr` or `omo` are forwarded unchanged. The wrapper checks
+`bd dolt status` for the specified already initialized tracker and starts it
+only if Beads reports a stopped project-local server. Embedded, proxied,
+shared and externally managed stores do not use this wrapper. If startup fails,
+the wrapper reports the failure rather than launching against a down tracker.
+Opening BDI normally remains passive and never calls `bd dolt start`.
+
+For automatic **Beads and BDI** startup with an enabled Herdr plugin, opt in
+for one exact session. Install `jq`, run `herdr plugin config-dir
+dub1n.beady-eye`, and in the directory it prints create these two one-line files:
+
+| File | Contents |
+| --- | --- |
+| `startup-project` | Absolute path to the project with the local Beads server. |
+| `startup-socket` | Absolute Herdr socket path for the target session, from `herdr session list --json`. |
+
+On the next **server** start (not a client reattach), the hook starts that
+project's Beads service if needed and opens BDI in a new unfocused tab.
+It skips an already running linked viewer in that project. It does not type
+into or close an old tab or shell restored by Herdr. Missing opt-in files
+leave normal plugin behavior unchanged; to disable the hook, remove both.
+Inspect hook failures with `herdr plugin log list --plugin dub1n.beady-eye`.
+For an installer regression check without starting either service, run
+`sh herdr/test-startup.sh`.
+
+#### Read the warnings separately
+
+- **Failed tracker read:** expand the group to see the project and the cause.
+  “Dolt server unreachable” means `bd` ran and could not connect; it doesn't
+  imply tracker corruption. Run `bd dolt status` in that project and use
+  `bd dolt start` only for a Beads-managed local server. A PATH or execution
+  warning instead means BDI could not start `bd` in the project's environment.
+- **Herdr discovery failed:** a failed CLI launch, failed session-list command,
+  and unreadable response are distinct from Herdr reporting no agents. Check
+  the executable and `herdr session list --json` in the launch environment.
+  Bead rows can still load without agent annotations.
+- **Polling for changes:** this refers to BDI's notification socket, not
+  Herdr or Dolt. If `XDG_RUNTIME_DIR` names a directory that disappeared
+  after WSL stopped, restore the login runtime directory or point BDI and
+  its notification producers at the same private socket path:
+
+  ```toml
+  [changes]
+  socket = "/home/example/.local/state/beady-eye/changes.sock"
+  ```
+
+  Reopen BDI after changing the socket path. A startup error on the normal
+  terminal screen names the path and reason; polling keeps tracker reads
+  working without push notifications.
 
 ## Rows and keys
 

@@ -1047,7 +1047,7 @@ mod tests {
                 "                                                            ",
                 "                                                            ",
                 "                                                            ",
-                "⚠ no herdr session · agents are not shown                   ",
+                "⚠ herdr not usable · agents are not shown                   ",
             ]
         );
     }
@@ -1142,7 +1142,7 @@ mod tests {
                 "                                                                                ",
                 "                                                                                ",
                 "                                                                                ",
-                "⚠ bdi cannot hear about changes · every project is polled instead               ",
+                "⚠ change socket could not be opened · polling for changes instead               ",
             ]
         );
     }

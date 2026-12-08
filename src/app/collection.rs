@@ -25,8 +25,8 @@ use crate::config::{Config, Project, Scope};
 use crate::model::edges::{self, Elsewhere, Named, Related};
 use crate::model::join::{self, BeadKey, Listed, OutOfReach, ProjectRows};
 use crate::model::snapshot::{
-    self, AgentProvider, Collected, FailedProject, Filter, Node, ProviderState, Said, Session,
-    SessionState, Snapshot, TrackerFailure, TrackerState, Tree,
+    self, AgentProvider, Collected, DiscoveryFailure, FailedProject, Filter, Node, ProviderState,
+    Said, Session, SessionState, Snapshot, TrackerFailure, TrackerState, Tree,
 };
 use crate::model::tree::{Across, Assembled, Nesting, Unreachable};
 use crate::model::types::{Bead, Pane};
@@ -1112,16 +1112,18 @@ impl Collection {
         let sessions = match agents.sessions() {
             Ok(sessions) => sessions,
             Err(failure) => {
+                let (state, discovery_failure) = unlistable(failure.kind);
                 return (
                     Vec::new(),
                     AgentProvider {
                         provider: agents.name(),
-                        state: unlistable(failure.kind),
+                        state,
+                        discovery_failure,
                         sessions: Vec::new(),
                         pane_agents: BTreeMap::new(),
                     },
                     OutOfReach::default(),
-                )
+                );
             }
         };
         self.panes_last_answered
@@ -1377,21 +1379,24 @@ fn by_project<'a>(project: &'a str, assembled: &'a Assembled) -> Vec<(&'a str, V
 /// run, and it is the only one that is not a finding. A provider that is
 /// there and would not start is something the reader had and lost, so it
 /// stands with the ones that ran and did not answer.
-fn unlistable(kind: FailureKind) -> ProviderState {
-    match kind {
-        FailureKind::NotInstalled => ProviderState::Absent,
-        FailureKind::Unstartable
-        | FailureKind::InstalledUnstartable
-        | FailureKind::Auth
+fn unlistable(kind: FailureKind) -> (ProviderState, Option<DiscoveryFailure>) {
+    let reason = match kind {
+        FailureKind::NotInstalled => return (ProviderState::Absent, None),
+        FailureKind::Unstartable | FailureKind::InstalledUnstartable => {
+            DiscoveryFailure::CannotExecute
+        }
+        FailureKind::Parse => DiscoveryFailure::InvalidResponse,
+        FailureKind::Auth
         | FailureKind::Unavailable
+        | FailureKind::DoltUnreachable
         | FailureKind::Gone
         | FailureKind::Busy
-        | FailureKind::Parse
         | FailureKind::Unsupported
         | FailureKind::UnknownFlag
         | FailureKind::Pruned(_)
-        | FailureKind::RateLimited => ProviderState::NotAnswering,
-    }
+        | FailureKind::RateLimited => DiscoveryFailure::ListFailed,
+    };
+    (ProviderState::NotAnswering, Some(reason))
 }
 
 /// Read every configured tracker and the agent provider, and draw the

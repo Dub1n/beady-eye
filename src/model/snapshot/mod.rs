@@ -42,6 +42,8 @@ pub struct AgentProvider {
     /// asked without being told separately.
     pub provider: &'static str,
     pub state: ProviderState,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub discovery_failure: Option<DiscoveryFailure>,
     /// Every session the provider said it was running, and whether each
     /// answered for its panes. Empty where the provider never said: a
     /// session is a fact to draw, and the panes of the ones that answered
@@ -58,6 +60,7 @@ impl AgentProvider {
         Self {
             provider,
             state: ProviderState::Answering,
+            discovery_failure: None,
             sessions,
             pane_agents: panes
                 .iter()
@@ -88,6 +91,15 @@ pub struct Session {
     pub state: SessionState,
 }
 
+/// Why the provider could not list its sessions, without subprocess output.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum DiscoveryFailure {
+    CannotExecute,
+    InvalidResponse,
+    ListFailed,
+}
+
 /// How one session's listing went. Two states rather than the provider's
 /// three: a session the provider named is there, so it is answering or it is
 /// a finding.
@@ -114,6 +126,7 @@ pub fn a_provider(state: ProviderState) -> AgentProvider {
     AgentProvider {
         provider: A_PROVIDER,
         state,
+        discovery_failure: None,
         sessions: Vec::new(),
         pane_agents: BTreeMap::new(),
     }
@@ -208,6 +221,8 @@ pub enum TrackerFailure {
     Auth,
     /// The tracker did not answer.
     Unavailable,
+    /// bd reached tracker setup but could not connect to its Dolt server.
+    DoltUnreachable,
     /// Nothing is installed under bd's name for the tracker to be read with.
     NotInstalled,
     /// bd never ran, and whether bd is there was not established: a `PATH`

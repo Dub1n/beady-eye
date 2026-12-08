@@ -9,7 +9,9 @@ use std::path::Path;
 use std::time::Duration;
 
 use terminal::driver::{Driven, GIVING_UP};
-use terminal::shims::{shims_first_with_nothing_called, ShimmedTracker};
+use terminal::shims::{
+    shim, shims_first_with_nothing_called, ShimmedHerdr, ShimmedTracker, A_SESSION,
+};
 use terminal::{a_home_naming_one_project, contains, ENTER_ALTERNATE_SCREEN};
 
 const ROWS: u16 = 40;
@@ -25,7 +27,7 @@ const THE_TRACKER: &str = include_str!("fixtures/bd_list.json");
 /// is on the screen only because a run with no panes draws every tree.
 const THE_ROOT: &[u8] = "bdi-2bb".as_bytes();
 
-/// One word of the foot notice, *no herdr session · agents are not shown*,
+/// One word of the foot notice, *herdr not usable · agents are not shown*,
 /// that nothing else `bdi` writes says. One word rather than the
 /// phrase, because a repaint reaches the wire a word at a time with a cursor
 /// move where each space would be.
@@ -100,5 +102,102 @@ fn a_run_with_no_provider_installed_draws_every_tree_and_is_not_warned() {
             .any(|row| row.contains("no pane to show · select a bead for details")),
         "nothing said why there is no pane to show: {}",
         bdi.timeline()
+    );
+}
+
+#[test]
+fn a_herdr_pane_can_list_agents_without_herdr_on_path() {
+    let home = a_home_naming_one_project("herdr-in-pane");
+    let tracker = a_project_in(&home);
+    let herdr = ShimmedHerdr::beside(&home);
+    herdr.holds_in(
+        A_SESSION,
+        &format!(
+            r#"{{"result":{{"agents":[{{"pane_id":"wT:p8","cwd":{},"agent_status":"working","display_agent":"fixture-worker"}}]}}}}"#,
+            serde_json::to_string(&home).expect("fixture cwd")
+        ),
+    );
+    let mut environment = tracker.environment();
+    environment.extend(herdr.environment());
+    environment.retain(|(key, _)| key != "PATH");
+    environment.push(shims_first_with_nothing_called("herdr", &home));
+    environment.push(a_socket_of_its_own(&home));
+    environment.extend([
+        (
+            "HERDR_BIN_PATH".to_string(),
+            shim("herdr").display().to_string(),
+        ),
+        (
+            "HERDR_SOCKET_PATH".to_string(),
+            home.join("herdr.sock").display().to_string(),
+        ),
+    ]);
+
+    let mut bdi = Driven::bdi(ROWS, COLS, home, &environment);
+    bdi.read_until(b"fixture-worker", GIVING_UP);
+    let drawn = bdi.everything();
+
+    assert!(
+        !contains(&drawn, A_WORD_OF_THE_NOTICE),
+        "{}",
+        bdi.timeline()
+    );
+}
+
+#[test]
+fn an_unstartable_herdr_cli_does_not_claim_the_session_is_gone() {
+    let home = a_home_naming_one_project("herdr-path-gone");
+    let tracker = a_project_in(&home);
+    let mut environment = tracker.environment();
+    environment.push(a_socket_of_its_own(&home));
+    environment.extend([
+        (
+            "HERDR_BIN_PATH".to_string(),
+            home.join("missing-herdr").display().to_string(),
+        ),
+        (
+            "HERDR_SOCKET_PATH".to_string(),
+            home.join("herdr.sock").display().to_string(),
+        ),
+    ]);
+
+    let mut bdi = Driven::bdi(ROWS, COLS, home, &environment);
+    bdi.read_until(A_WORD_OF_THE_NOTICE, GIVING_UP);
+    let repaint = bdi.resize(ROWS + 1, COLS);
+    let screen = bdi.answer_to(repaint, GIVING_UP);
+    assert!(
+        terminal::rows_drawn(&screen)
+            .iter()
+            .any(|row| row.contains("could not run herdr") && row.contains("check PATH")),
+        "{}",
+        bdi.timeline()
+    );
+}
+
+#[test]
+fn a_stale_runtime_directory_is_reported_and_tracker_reads_still_work() {
+    let home = a_home_naming_one_project("runtime-dir-gone");
+    let tracker = a_project_in(&home);
+    let missing = home.join("missing-runtime");
+    let mut environment = tracker.environment();
+    environment.push(a_socket_of_its_own(&missing));
+    environment.retain(|(key, _)| key != "PATH");
+    environment.push(shims_first_with_nothing_called("herdr", &home));
+
+    let mut bdi = Driven::bdi(ROWS, COLS, home, &environment);
+    bdi.read_until(THE_ROOT, GIVING_UP);
+    let repaint = bdi.resize(ROWS + 1, COLS);
+    let screen = bdi.answer_to(repaint, GIVING_UP);
+
+    assert!(
+        terminal::rows_drawn(&screen).iter().any(|row| row
+            .contains("XDG_RUNTIME_DIR is missing on disk")
+            && row.contains("polling")),
+        "{}",
+        bdi.timeline()
+    );
+    assert!(
+        !missing.exists(),
+        "bdi must not create a login runtime directory"
     );
 }

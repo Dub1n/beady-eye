@@ -19,7 +19,7 @@ use crate::collect::run::FailureKind;
 use crate::model::anomaly::Anomaly;
 use crate::model::badges::Undrawn;
 use crate::model::join::{BeadKey, Conflict, JoinSource};
-use crate::model::snapshot::{FailedProject, TrackerFailure};
+use crate::model::snapshot::{DiscoveryFailure, FailedProject, TrackerFailure};
 use crate::model::tree::Unreachable;
 use crate::model::types::{PaneKey, PaneStatus, Status};
 use crate::model::watching::WatchingAgent;
@@ -77,9 +77,10 @@ fn redacted(failure: &TrackerFailure) -> &'static str {
         ),
         TrackerFailure::Auth => "the tracker rejected the credential",
         TrackerFailure::Unavailable => "the tracker did not answer",
-        TrackerFailure::NotInstalled => "bd is not installed",
-        TrackerFailure::Unstartable => "bd could not be started",
-        TrackerFailure::InstalledUnstartable => "bd is installed but could not be started",
+        TrackerFailure::DoltUnreachable => "Dolt server unreachable · check the tracker service",
+        TrackerFailure::NotInstalled => "bd was not found on this project's PATH",
+        TrackerFailure::Unstartable => "bd could not start · check PATH and permissions",
+        TrackerFailure::InstalledUnstartable => "bd was found but could not start",
         TrackerFailure::Parse(_) => "bdi could not understand bd's answer",
         TrackerFailure::UnknownFlag => concat!(
             "bd rejected a flag bdi uses · bdi needs bd ",
@@ -106,12 +107,25 @@ pub fn notice(notice: &Notice) -> String {
                 if *count == 1 { "" } else { "s" }
             )
         }
-        Notice::AgentsUnknown => "no herdr session · agents are not shown".to_string(),
+        Notice::AgentsUnknown => "herdr not usable · agents are not shown".to_string(),
+        Notice::AgentDiscoveryFailed(reason) => {
+            let cause = match reason {
+                DiscoveryFailure::CannotExecute => {
+                    "could not run herdr · check PATH and permissions"
+                }
+                DiscoveryFailure::InvalidResponse => "could not read herdr's session list",
+                DiscoveryFailure::ListFailed => "herdr session list failed",
+            };
+            format!("{cause} · agents are not shown")
+        }
         Notice::SessionUnanswered(session) => {
             format!("herdr session {session} did not answer · its agents are not shown")
         }
         Notice::NoInboundChannel => {
-            "bdi cannot hear about changes · every project is polled instead".to_string()
+            "change socket could not be opened · polling for changes instead".to_string()
+        }
+        Notice::MissingRuntimeDirectory => {
+            "XDG_RUNTIME_DIR is missing on disk · polling for changes".to_string()
         }
         Notice::AnotherBdiHadTheInboundChannel => {
             "another bdi is already watching for changes · every project is polled instead"
@@ -155,10 +169,17 @@ pub fn brief_notice(notice: &Notice) -> String {
             )
         }
         Notice::AgentsUnknown => "agents unknown".to_string(),
+        Notice::AgentDiscoveryFailed(reason) => match reason {
+            DiscoveryFailure::CannotExecute => "cannot run herdr",
+            DiscoveryFailure::InvalidResponse => "invalid herdr list",
+            DiscoveryFailure::ListFailed => "herdr list failed",
+        }
+        .to_string(),
         // The session's name is what survives the cut: which session's
         // agents are unknown is the whole of what the reader can act on.
         Notice::SessionUnanswered(session) => format!("{session} not answering"),
         Notice::NoInboundChannel => "polling for changes".to_string(),
+        Notice::MissingRuntimeDirectory => "no runtime dir · polling".to_string(),
         // The cause is what survives the cut, not the cost. A reader who
         // keeps only *polled* has what the notice this one replaced already
         // gave them, and still nothing to do about it.
@@ -593,8 +614,8 @@ pub fn section(section: &Section, count: usize) -> String {
 /// Projects whose tracker could not be read at all, so they have no root to
 /// hang anything on.
 pub fn failed_projects(count: usize) -> String {
-    let project = if count == 1 { "project" } else { "projects" };
-    format!("{count} {project} could not be read")
+    let reads = if count == 1 { "read" } else { "reads" };
+    format!("{count} failed tracker {reads}")
 }
 
 /// Beads and panes that name each other in ways that cannot all be true.
@@ -753,7 +774,7 @@ pub fn no_agent_to_tail() -> &'static str {
 }
 
 pub fn no_session_to_tail() -> &'static str {
-    "no herdr session · no pane to show"
+    "herdr discovery failed · no pane to show"
 }
 
 /// That nothing on this machine provides agents at all, which is the ordinary
@@ -782,6 +803,7 @@ pub fn pane_unreadable(kind: FailureKind) -> &'static str {
         FailureKind::Busy => "that pane is too busy to be read",
         FailureKind::Auth
         | FailureKind::Unavailable
+        | FailureKind::DoltUnreachable
         | FailureKind::NotInstalled
         | FailureKind::Unstartable
         | FailureKind::InstalledUnstartable
@@ -1621,7 +1643,6 @@ mod tests {
             "1045",
             "dial tcp",
             "no such host",
-            "Dolt",
         ]
         .iter()
         .map(|token| token.to_string())
@@ -1676,6 +1697,7 @@ mod tests {
                 FailureKind::Busy => "busy",
                 FailureKind::Auth
                 | FailureKind::Unavailable
+                | FailureKind::DoltUnreachable
                 | FailureKind::NotInstalled
                 | FailureKind::Unstartable
                 | FailureKind::InstalledUnstartable
@@ -1763,18 +1785,16 @@ mod tests {
     }
 
     /// The three ways bd never ran leave the reader three different things to
-    /// do: install bd, repair the bd or the directory that is there, or go
+    /// do: check PATH, repair the bd or the directory that is there, or go
     /// and find out which of those it is. One phrase for them said none.
     #[test]
-    fn a_bd_that_is_not_installed_is_told_apart_from_one_that_will_not_start() {
-        says(redacted(&TrackerFailure::NotInstalled), "not installed");
-        says(
-            redacted(&TrackerFailure::Unstartable),
-            "could not be started",
-        );
+    fn a_bd_that_was_not_found_is_told_apart_from_one_that_will_not_start() {
+        says(redacted(&TrackerFailure::NotInstalled), "not found");
+        says(redacted(&TrackerFailure::NotInstalled), "PATH");
+        says(redacted(&TrackerFailure::Unstartable), "could not start");
         says(
             redacted(&TrackerFailure::InstalledUnstartable),
-            "is installed but could not be started",
+            "was found but could not start",
         );
     }
 
@@ -1787,13 +1807,13 @@ mod tests {
     /// there. It is also the arm anything that cannot tell the two apart
     /// falls to, which is why the claim is the thing it does not make.
     #[test]
-    fn only_a_bd_that_was_found_is_said_to_be_installed() {
+    fn only_a_bd_that_was_found_is_said_to_be_found() {
         assert!(
-            !redacted(&TrackerFailure::Unstartable).contains("installed"),
+            !redacted(&TrackerFailure::Unstartable).contains("was found"),
             "a failure that established no installation asserted one: {}",
             redacted(&TrackerFailure::Unstartable)
         );
-        says(redacted(&TrackerFailure::InstalledUnstartable), "installed");
+        says(redacted(&TrackerFailure::InstalledUnstartable), "was found");
     }
 
     /// A bd that does not know a flag bdi uses is one the reader replaces,

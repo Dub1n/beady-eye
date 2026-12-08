@@ -10,6 +10,10 @@ description = "Opens bdi in a split beside the focused pane: the trees of work i
 [[build]]
 command = ["sh", "herdr/build.sh"]
 
+# An operator must name both the local project and the target session socket.
+[[startup]]
+command = ["sh", "herdr/startup.sh"]
+
 # The pane starts in the focused pane's directory rather than the plugin root,
 # so bdi is named by absolute path. bdi's own error is all that says why it
 # refused to start, so a failed start holds the pane until the reader has read it.

@@ -1,5 +1,22 @@
 # Intended changes: compact trees and passive agent activity
 
+## Herdr viewer startup and tracker availability
+
+- [x] Resolve Herdr and user-installed tools from a plugin pane with a cold,
+  non-login environment.
+- [x] Provide an explicit launcher for restoring an operator-selected local
+  Beads server before starting Herdr or OmO; keep passive reads passive.
+- [x] Let an explicitly configured Herdr session restore Beads and open the
+  viewer at server startup without taking focus or replacing a pane.
+- [x] Separate CLI startup and session-list errors from tracker connectivity
+  errors, without exposing subprocess stderr.
+- [x] Document and verify cold startup, failure diagnostics and recovery
+  without restarting WSL.
+
+Verified with Cargo tests, Clippy, shell fixtures, and a separate Herdr server
+that started a stopped test tracker and rendered its invented work in BDI
+under a PATH without user binaries. No WSL restart. Nix was unavailable.
+
 ## Consolidated contributor guidance
 
 - [x] Guidance: fold every unique current working note into CONTRIBUTING.md,

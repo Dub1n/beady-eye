@@ -673,6 +673,7 @@ pub(super) fn open_failure(failure: &OpenFailure) -> TrackerFailure {
 pub(super) fn tracker_failure(failure: &RunFailure) -> TrackerFailure {
     match failure.kind {
         FailureKind::Auth => TrackerFailure::Auth,
+        FailureKind::DoltUnreachable => TrackerFailure::DoltUnreachable,
         FailureKind::Unavailable
         | FailureKind::Gone
         | FailureKind::Busy

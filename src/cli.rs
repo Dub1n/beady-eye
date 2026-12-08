@@ -779,6 +779,10 @@ fn socket_refused(refused: &changes::Refused, holder: &str, choose: &str) -> Str
     use changes::Refused;
     match refused {
         Refused::NoRuntimeDirectory => format!("this session has no XDG_RUNTIME_DIR to put the socket in; choose a path {choose}"),
+        Refused::RuntimeDirectoryMissing(directory) => format!(
+            "XDG_RUNTIME_DIR names {}, which does not exist; restore it or choose a path {choose}",
+            directory.display()
+        ),
         Refused::AlreadyWatching(at) => format!(
             "another {holder} is running on {}",
             at.display()

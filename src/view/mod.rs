@@ -6,6 +6,7 @@ use chrono::{DateTime, Utc};
 
 use crate::app::Awaited;
 use crate::model::join::BeadKey;
+use crate::model::snapshot::DiscoveryFailure;
 
 pub mod bindings;
 pub mod draw;
@@ -241,6 +242,7 @@ pub enum Notice {
     /// show an agent. A provider nobody installed is not this: nothing was
     /// lost, so there is nothing to say.
     AgentsUnknown,
+    AgentDiscoveryFailed(DiscoveryFailure),
     /// The provider answered and named this session among the ones it runs,
     /// and the session would not answer for its panes. Every other session's
     /// seats are drawn; this one's are unknown, and a bead one of them is
@@ -249,6 +251,7 @@ pub enum Notice {
     /// Nothing can tell `bdi` a project has changed, so every project is
     /// polled on the refresh interval and the view is as stale as that.
     NoInboundChannel,
+    MissingRuntimeDirectory,
     /// The same loss, with the one cause a reader can do something about:
     /// another `bdi` had the channel when this one asked for it. Closing that
     /// one frees the path but gives this run nothing, since the socket is
@@ -502,7 +505,8 @@ mod tests {
     pub(super) fn every_failure_kind() -> impl Iterator<Item = FailureKind> {
         std::iter::successors(Some(FailureKind::Auth), |kind| match kind {
             FailureKind::Auth => Some(FailureKind::Unavailable),
-            FailureKind::Unavailable => Some(FailureKind::Gone),
+            FailureKind::Unavailable => Some(FailureKind::DoltUnreachable),
+            FailureKind::DoltUnreachable => Some(FailureKind::Gone),
             FailureKind::Gone => Some(FailureKind::Busy),
             FailureKind::Busy => Some(FailureKind::NotInstalled),
             FailureKind::NotInstalled => Some(FailureKind::Unstartable),
@@ -524,7 +528,8 @@ mod tests {
                 TrackerFailure::NoEnvironment => Some(TrackerFailure::NoCredential),
                 TrackerFailure::NoCredential => Some(TrackerFailure::Auth),
                 TrackerFailure::Auth => Some(TrackerFailure::Unavailable),
-                TrackerFailure::Unavailable => Some(TrackerFailure::NotInstalled),
+                TrackerFailure::Unavailable => Some(TrackerFailure::DoltUnreachable),
+                TrackerFailure::DoltUnreachable => Some(TrackerFailure::NotInstalled),
                 TrackerFailure::NotInstalled => Some(TrackerFailure::Unstartable),
                 TrackerFailure::Unstartable => Some(TrackerFailure::InstalledUnstartable),
                 TrackerFailure::InstalledUnstartable => {
@@ -539,12 +544,24 @@ mod tests {
     /// Every fact said at the foot of the screen. See [`every_failure_kind`].
     pub(super) fn every_notice() -> impl Iterator<Item = Notice> {
         std::iter::successors(Some(Notice::AgentsUnknown), |fact| match fact {
-            Notice::AgentsUnknown => Some(Notice::OffFocusActivity(1, true)),
+            Notice::AgentsUnknown => Some(Notice::AgentDiscoveryFailed(
+                DiscoveryFailure::CannotExecute,
+            )),
+            Notice::AgentDiscoveryFailed(DiscoveryFailure::CannotExecute) => Some(
+                Notice::AgentDiscoveryFailed(DiscoveryFailure::InvalidResponse),
+            ),
+            Notice::AgentDiscoveryFailed(DiscoveryFailure::InvalidResponse) => {
+                Some(Notice::AgentDiscoveryFailed(DiscoveryFailure::ListFailed))
+            }
+            Notice::AgentDiscoveryFailed(DiscoveryFailure::ListFailed) => {
+                Some(Notice::OffFocusActivity(1, true))
+            }
             Notice::OffFocusActivity(_, _) => {
                 Some(Notice::SessionUnanswered("a session".to_string()))
             }
             Notice::SessionUnanswered(_) => Some(Notice::NoInboundChannel),
-            Notice::NoInboundChannel => Some(Notice::AnotherBdiHadTheInboundChannel),
+            Notice::NoInboundChannel => Some(Notice::MissingRuntimeDirectory),
+            Notice::MissingRuntimeDirectory => Some(Notice::AnotherBdiHadTheInboundChannel),
             Notice::AnotherBdiHadTheInboundChannel => Some(Notice::ConfigWouldNotReload),
             Notice::ConfigWouldNotReload => Some(Notice::ProjectNamedWithoutGit),
             Notice::ProjectNamedWithoutGit => {

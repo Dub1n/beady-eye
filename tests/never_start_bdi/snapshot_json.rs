@@ -922,7 +922,7 @@ fn a_provider_that_will_not_answer_is_told_apart_from_one_that_is_not_there() {
 
     assert_eq!(
         emitted["agents"],
-        json!({"provider": "herdr", "state": "not-answering", "sessions": []})
+        json!({"provider": "herdr", "state": "not-answering", "discovery_failure": "list-failed", "sessions": []})
     );
     assert_eq!(emitted["trees"][0]["root"], "dun-7");
     assert_eq!(emitted["trees"][0]["counts"]["live_agents"], 0);
@@ -939,7 +939,7 @@ fn a_provider_that_is_there_and_will_not_start_is_not_reported_as_absent() {
 
     assert_eq!(
         emitted["agents"],
-        json!({"provider": "herdr", "state": "not-answering", "sessions": []})
+        json!({"provider": "herdr", "state": "not-answering", "discovery_failure": "cannot-execute", "sessions": []})
     );
     assert_eq!(emitted["trees"][0]["root"], "dun-7");
 }

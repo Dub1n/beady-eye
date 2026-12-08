@@ -265,6 +265,8 @@ pub enum Refused {
     /// machine that has no runtime directory at all — macOS — is refused for
     /// this reason until it is told one.
     NoRuntimeDirectory,
+    /// The login environment named a default socket directory that is gone.
+    RuntimeDirectoryMissing(PathBuf),
     /// Another `bdi` is watching there already, so this one has the channel
     /// only when that one lets it go — or when one of them is told a
     /// different path.
@@ -305,6 +307,11 @@ impl fmt::Display for Refused {
                     "this session has no {RUNTIME_DIRECTORY} to put the socket in; choose a path with --socket, or with socket under [changes] in the config"
                 )
             }
+            Refused::RuntimeDirectoryMissing(directory) => write!(
+                f,
+                "{RUNTIME_DIRECTORY} names {}, which does not exist; restore the login runtime directory or set [changes].socket",
+                directory.display()
+            ),
             // The one refusal a reader answers by closing something, so the
             // one that says how to find what to close. The foot can name the
             // cause and no more; naming a process is a thing to be done here,
@@ -584,6 +591,13 @@ fn locked<T>(held: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 fn bind(at: &Path, in_use: InUse) -> Result<UnixListener, Refused> {
+    if let Some(runtime) = std::env::var_os(RUNTIME_DIRECTORY).map(PathBuf::from) {
+        if (at == runtime.join(SOCKET) || at == runtime.join(WATCHER_SOCKET))
+            && fs::metadata(&runtime).is_err_and(|error| error.kind() == ErrorKind::NotFound)
+        {
+            return Err(Refused::RuntimeDirectoryMissing(runtime));
+        }
+    }
     let directory = directory_holding(at);
 
     // Made this user's own from the moment it exists, rather than left to

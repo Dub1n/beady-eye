@@ -680,6 +680,7 @@ fn reached_as(failure: &TrackerFailure) -> OpenFailure {
         TrackerFailure::NoCredential => return OpenFailure::NoCredential,
         TrackerFailure::Auth => FailureKind::Auth,
         TrackerFailure::Unavailable => FailureKind::Unavailable,
+        TrackerFailure::DoltUnreachable => FailureKind::DoltUnreachable,
         TrackerFailure::NotInstalled => FailureKind::NotInstalled,
         TrackerFailure::Unstartable => FailureKind::Unstartable,
         TrackerFailure::InstalledUnstartable => FailureKind::InstalledUnstartable,

@@ -4899,7 +4899,7 @@ mod tests {
             .pop()
             .expect("a screen with rows on it");
 
-        assert!(foot.contains("no herdr session"), "{foot:?}");
+        assert!(foot.contains("herdr not usable"), "{foot:?}");
         assert!(foot.trim_end().ends_with("Esc back   ? keys"), "{foot:?}");
     }
 
@@ -4914,7 +4914,7 @@ mod tests {
         let foot = foot_of(&mut shown, 67, 24);
 
         assert!(
-            foot.starts_with("\u{26a0} no herdr session \u{b7} agents are not shown"),
+            foot.starts_with("\u{26a0} herdr not usable \u{b7} agents are not shown"),
             "{foot:?}"
         );
         assert!(

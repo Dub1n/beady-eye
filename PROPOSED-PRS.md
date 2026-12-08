@@ -5,6 +5,24 @@ are ready to submit or that the maintainer has agreed to them. Each proposal mus
 stand on its own against upstream, with its own rationale, tests and CI evidence.
 The fork can continue evolving while individual proposals are prepared.
 
+## Startup recovery and honest source diagnostics
+
+Extract the passive diagnostics and Herdr executable selection independently:
+report CLI startup, invalid session lists, Dolt connection failures and
+missing login runtime directories without copying tool stderr into the view.
+Keep working `agents.state` values and add a reason only for failed discovery.
+The Dolt tracker failure is a new wire reason; review compatibility with
+strict `--json` and `bdi watch` consumers before extracting it upstream.
+Coverage belongs in the runner classifier, snapshot JSON and draining PTY
+tests. Repeat the shared contribution checks on an upstream extraction.
+
+Keep the source-build launcher and opt-in Herdr startup hook fork-side unless
+upstream requests them. The hook depends on Herdr startup and pane APIs,
+`jq`, and a Beads CLI that identifies a project-managed local Dolt server.
+It does not change the default passive launch. Verify any extraction in a
+separate real Herdr session with a disposable stopped tracker, not with a
+machine restart or the maintainer's live panes.
+
 ## Fork-only integration: guarded checks and opt-in recording
 
 The work test proxy must retain executable mode when fixtures invoke it through

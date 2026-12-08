@@ -66,6 +66,7 @@ fn inbound(
 fn said_at_the_foot(refused: &changes::Refused) -> Notice {
     match refused {
         changes::Refused::AlreadyWatching(_) => Notice::AnotherBdiHadTheInboundChannel,
+        changes::Refused::RuntimeDirectoryMissing(_) => Notice::MissingRuntimeDirectory,
         changes::Refused::NoRuntimeDirectory
         | changes::Refused::NotASocket(_)
         | changes::Refused::NameOthersMayTake(_)

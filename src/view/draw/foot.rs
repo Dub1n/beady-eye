@@ -34,7 +34,12 @@ use crate::view::{Notice, Said};
 pub(super) fn notices(snapshot: &Snapshot, standing: &[Notice]) -> Vec<Notice> {
     let collected = match snapshot.agents.state {
         ProviderState::Answering | ProviderState::Absent => None,
-        ProviderState::NotAnswering => Some(Notice::AgentsUnknown),
+        ProviderState::NotAnswering => Some(
+            snapshot
+                .agents
+                .discovery_failure
+                .map_or(Notice::AgentsUnknown, Notice::AgentDiscoveryFailed),
+        ),
     };
     let unanswered = snapshot
         .agents
@@ -367,7 +372,7 @@ mod tests {
 
         says(
             &drawn[0],
-            "bdi cannot hear about changes · every project is polled instead",
+            "change socket could not be opened · polling for changes instead",
         );
     }
 
@@ -392,8 +397,8 @@ mod tests {
         .rows();
 
         for words in [
-            "no herdr session · agents are not shown",
-            "bdi cannot hear about changes · every project is polled instead",
+            "herdr not usable · agents are not shown",
+            "change socket could not be opened · polling for changes instead",
         ] {
             says(&drawn[0], words);
         }
@@ -419,7 +424,7 @@ mod tests {
         )
         .rows();
 
-        says(&drawn[0], "no herdr session · agents are not shown");
+        says(&drawn[0], "herdr not usable · agents are not shown");
         says(&drawn[0], "polling for changes");
     }
 
@@ -485,7 +490,7 @@ mod tests {
 
         assert_eq!(
             drawn[0].trim_end(),
-            "\u{26a0} no herdr session \u{b7} agents are not shown"
+            "\u{26a0} herdr not usable \u{b7} agents are not shown"
         );
     }
 
@@ -537,7 +542,7 @@ mod tests {
         assert_eq!(
             drawn[0].trim_end(),
             format!(
-                "⚠ no herdr session · agents are not shown  copied grv-1{}{A_KEY_ROW}",
+                "⚠ herdr not usable · agents are not shown  copied grv-1{}{A_KEY_ROW}",
                 " ".repeat(120 - 41 - 2 - 12 - A_KEY_ROW.chars().count())
             )
         );
@@ -904,7 +909,7 @@ mod tests {
         assert_eq!(
             drawn[0].trim_end(),
             format!(
-                "⚠ no herdr session · agents are not shown  \
+                "⚠ herdr not usable · agents are not shown  \
                  opening the shallowest copy of each bead{}{A_KEY_ROW}",
                 " ".repeat(150 - 41 - 2 - 40 - A_KEY_ROW.chars().count())
             )
@@ -1050,7 +1055,7 @@ mod tests {
 
         assert_eq!(
             drawn[0].trim_end(),
-            "⚠ no herdr session · agents are not shown"
+            "⚠ herdr not usable · agents are not shown"
         );
     }
 
@@ -1080,7 +1085,7 @@ mod tests {
     /// Whole where it fits, and the column under that is the whole difference.
     #[test]
     fn the_key_row_is_drawn_whole_at_the_first_width_that_holds_it() {
-        let notice = "⚠ no herdr session · agents are not shown";
+        let notice = "⚠ herdr not usable · agents are not shown";
         let fits = notice.chars().count() + GAP + A_KEY_ROW.chars().count();
         let row = |width: usize| {
             Painted::of(

@@ -303,6 +303,8 @@ pub fn bdi_on(
             .env("PATH", a_path_with_no_herdr_on_it())
             .env_remove("BEADS_DIR")
             .env_remove("BDI_PROJECT")
+            .env_remove("HERDR_BIN_PATH")
+            .env_remove("HERDR_SOCKET_PATH")
             .env_remove("XDG_RUNTIME_DIR")
             .envs(environment.iter().map(|(named, value)| (named, value)))
             .stdin(theirs.try_clone().expect("the pty is ours to hand over"))
@@ -328,6 +330,8 @@ pub fn bdi_on_pipes(home: &Path) -> Command {
         .env_remove("BEADS_DIR")
         .env_remove("BEADS_DOLT_PASSWORD")
         .env_remove("BDI_PROJECT")
+        .env_remove("HERDR_BIN_PATH")
+        .env_remove("HERDR_SOCKET_PATH")
         .env_remove("XDG_RUNTIME_DIR");
     bdi
 }
