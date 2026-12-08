@@ -70,13 +70,29 @@ the wrapper reports the failure rather than launching against a down tracker.
 Opening BDI normally remains passive and never calls `bd dolt start`.
 
 For automatic **Beads and BDI** startup with an enabled Herdr plugin, opt in
-for one exact session. Install `jq`, run `herdr plugin config-dir
-dub1n.beady-eye`, and in the directory it prints create these two one-line files:
+for one exact session. From a checkout of the fork (or the installed plugin
+directory), run:
 
-| File | Contents |
-| --- | --- |
-| `startup-project` | Absolute path to the project with the local Beads server. |
-| `startup-socket` | Absolute Herdr socket path for the target session, from `herdr session list --json`. |
+```sh
+sh herdr/configure.sh startup /absolute/path/to/ferry default
+sh herdr/configure.sh private-socket
+```
+
+The two commands are independent. Setup requires `jq` and an installed or linked
+plugin. `startup` resolves the exact named Herdr session (`default` if omitted);
+the session must already exist. `private-socket` uses
+`${XDG_STATE_HOME:-$HOME/.local/state}/beady-eye/runtime/changes.sock` unless
+given an absolute socket path. It creates or verifies an owner-only parent
+directory and affects new plugin panes only. For a standalone viewer, use
+`--socket` or `[changes].socket` as before. Point notification producers at the
+same socket; opening a listener doesn't install a producer.
+
+Setup stores one-line files under the directory printed by `herdr plugin
+config-dir dub1n.beady-eye`: `startup-project` and `startup-socket` for the
+startup hook, and `changes-socket` for new plugin panes. It never rewrites the
+global BDI config, and refuses to replace a setting with different contents.
+Remove `changes-socket` to return new plugin panes to their normal socket
+selection.
 
 On the next **server** start (not a client reattach), the hook starts that
 project's Beads service if needed and opens BDI in a new unfocused tab.

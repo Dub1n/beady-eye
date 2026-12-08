@@ -1,7 +1,7 @@
 #!/bin/sh
 # Fixture checks for the installed wrapper and explicit beads handoff.
 set -eu
-unset HERDR_SOCKET_PATH HERDR_BIN_PATH
+unset HERDR_SOCKET_PATH HERDR_BIN_PATH HERDR_PLUGIN_CONFIG_DIR
 
 root="$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)"
 tmp="$(mktemp -d)"
@@ -13,6 +13,7 @@ cp "$root/herdr/build.sh" "$repo/herdr/build.sh"
 cp "$root/herdr/viewer.sh" "$repo/herdr/viewer.sh"
 cp "$root/herdr/with-beads.sh" "$repo/herdr/with-beads.sh"
 cp "$root/herdr/startup.sh" "$repo/herdr/startup.sh"
+cp "$root/herdr/configure.sh" "$repo/herdr/configure.sh"
 : >"$repo/Cargo.toml"
 printf '{"dolt_mode":"server","dolt_server_port":19999}\n' >"$tmp/project/.beads/metadata.json"
 
@@ -83,6 +84,14 @@ EOF
 cat >"$tmp/fake-bin/herdr" <<'EOF'
 #!/bin/sh
 case "$*" in
+  'plugin config-dir dub1n.beady-eye')
+    printf '%s\n' "$HERDR_PLUGIN_CONFIG_DIR"
+    exit
+    ;;
+  'session list --json')
+    printf '{"sessions":[{"name":"default","socket_path":"%s"}]}\n' "$HERDR_SOCKET_PATH"
+    exit
+    ;;
   'pane list')
     printf '{"result":{"panes":[{"label":"bdi","cwd":"%s","pane_id":"wT:p8"}]}}\n' "$STARTUP_PROJECT"
     exit
@@ -158,5 +167,37 @@ rm -f "$BD_LOG" "$LAUNCH_LOG"
 DOLT_STATUS='Dolt server: running' FOREGROUND="$repo/bin/bdi-real" sh "$repo/herdr/startup.sh"
 [ ! -e "$BD_LOG" ]
 grep -Fx 'args=status' "$LAUNCH_LOG" >/dev/null
+
+mkdir "$tmp/setup-config"
+export HERDR_PLUGIN_CONFIG_DIR="$tmp/setup-config"
+export XDG_STATE_HOME="$tmp/state with spaces"
+setup="$repo/herdr/configure.sh"
+sh "$setup" startup "$tmp/project" default
+sh "$setup" startup "$tmp/project"
+[ "$(cat "$HERDR_PLUGIN_CONFIG_DIR/startup-project")" = "$tmp/project" ]
+[ "$(cat "$HERDR_PLUGIN_CONFIG_DIR/startup-socket")" = "$HERDR_SOCKET_PATH" ]
+if sh "$setup" startup "$tmp/project" other; then
+  echo 'setup accepted a nonexistent Herdr session' >&2
+  exit 1
+fi
+
+sh "$setup" private-socket
+socket="$XDG_STATE_HOME/beady-eye/runtime/changes.sock"
+[ "$(cat "$HERDR_PLUGIN_CONFIG_DIR/changes-socket")" = "$socket" ]
+[ -n "$(find "${socket%/*}" -prune -perm 0700 -print)" ]
+if sh "$setup" private-socket "$tmp/other/changes.sock"; then
+  echo 'setup overwrote an existing change socket setting' >&2
+  exit 1
+fi
+[ "$(cat "$HERDR_PLUGIN_CONFIG_DIR/changes-socket")" = "$socket" ]
+output="$(HOME="$tmp/home" "$tmp/linked-bin/bdi")"
+printf '%s\n' "$output" | grep -Fx 'arg=<--socket>' >/dev/null
+printf '%s\n' "$output" | grep -Fx "arg=<$socket>" >/dev/null
+output="$(HOME="$tmp/home" "$tmp/linked-bin/bdi" --version)"
+printf '%s\n' "$output" | grep -Fx 'arg=<--version>' >/dev/null
+if printf '%s\n' "$output" | grep -Fx 'arg=<--socket>' >/dev/null; then
+  echo 'the installed wrapper changed an explicit command line' >&2
+  exit 1
+fi
 
 echo 'startup shell fixtures passed'

@@ -19,7 +19,9 @@ tests. Repeat the shared contribution checks on an upstream extraction.
 Keep the source-build launcher and opt-in Herdr startup hook fork-side unless
 upstream requests them. The hook depends on Herdr startup and pane APIs,
 `jq`, and a Beads CLI that identifies a project-managed local Dolt server.
-It does not change the default passive launch. Verify any extraction in a
+The optional setup command scopes its changes to the installed plugin and
+does not rewrite the global BDI config. It does not change the default passive
+launch. Verify any extraction in a
 separate real Herdr session with a disposable stopped tracker, not with a
 machine restart or the maintainer's live panes.
 

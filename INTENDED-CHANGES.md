@@ -2,6 +2,8 @@
 
 ## Herdr viewer startup and tracker availability
 
+- [x] Add a portable opt-in setup command for the exact-session startup hook
+  and a private notification socket, without rewriting global viewer config.
 - [x] Resolve Herdr and user-installed tools from a plugin pane with a cold,
   non-login environment.
 - [x] Provide an explicit launcher for restoring an operator-selected local
