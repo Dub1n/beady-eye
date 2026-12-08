@@ -22,7 +22,7 @@ const fixed = [
   "docs/local-work-distribution.md", "docs/work-integration.md", "docs/evidence-seal-test.md",
   ...["package.json", "cli.mjs", "agent-work-cli.mjs", "agent-work.mjs", "policy.mjs",
     "trusted-fixtures.mjs", "evidence-seal.mjs", "evidence-seal-flags.py",
-    "harness-observation.mjs", "README.md"].map(file => `packages/beads-work/${file}`),
+    "harness-observation.mjs", "compact-receipt.mjs", "README.md"].map(file => `packages/beads-work/${file}`),
   ...["package.json", "index.mjs", "dispatch.mjs", "session.mjs", "tool.mjs", "README.md",
     "templates/qrclip-v1/omo.json", "templates/qrclip-v1/README.md"].map(file => `adapters/omo-work/${file}`),
   ...["package.json", "index.mjs", "io.mjs", "rpc.mjs", "work-policy.mjs", "README.md",

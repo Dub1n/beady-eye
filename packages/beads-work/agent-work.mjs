@@ -9,6 +9,7 @@ import { release, version } from "node:os";
 import { createRunContext } from "./harness-observation.mjs";
 import { verifyEvidenceSeal } from "./evidence-seal.mjs";
 import { resolveTrustedFixture } from "./trusted-fixtures.mjs";
+import { compactObservation, compactReceiptVersion } from "./compact-receipt.mjs";
 
 const execute = promisify(execFile);
 const hash = bytes => createHash("sha256").update(bytes).digest("hex");
@@ -166,6 +167,12 @@ export function createWorkTracker({ cwd, actor, binary = "bd", beforeCall, env,
       if (!isDeepStrictEqual(observed, expected)) return false;
       const receipt = await readFile(path.join(root, relative(proof.receipt.path)));
       if (hash(receipt) !== proof.receipt.sha256) return false;
+      if (proof.compactReceiptVersion !== undefined) {
+        const observation = JSON.parse(receipt);
+        if (proof.compactReceiptVersion !== compactReceiptVersion ||
+            observation.compactReceiptVersion !== compactReceiptVersion || observation.ok !== true)
+          return false;
+      }
       if (evidence.length) {
         const observation = JSON.parse(receipt);
         if (observation.status !== "complete" || observation.primary?.kind !== "retained-evidence" ||
@@ -504,7 +511,8 @@ export function createWorkTracker({ cwd, actor, binary = "bd", beforeCall, env,
       receipts[parent.id] = proof.receipt.sha256;
       artifactArchives.push(...(workData(parent).artifactArchives || []));
       acceptedProofs.push(proof);
-      protectedArtifacts.push(proof.receipt.path, ...evidencePaths, ...Object.keys(proof.firstCase?.artifacts || {}),
+      protectedArtifacts.push(...(proof.compactReceiptVersion === compactReceiptVersion ? [] : [proof.receipt.path]),
+        ...evidencePaths, ...Object.keys(proof.firstCase?.artifacts || {}),
         ...await verifyArtifactArchives(workData(parent)));
     }
     return { sources, paths, receipts, retainedEvidence, protectedArtifacts: [...new Set(protectedArtifacts)],
@@ -585,7 +593,8 @@ export function createWorkTracker({ cwd, actor, binary = "bd", beforeCall, env,
     limits: () => ({ ...WORK_HISTORY_LIMITS, fixtureGateVersion: 1,
       recoveryContractVersion: WORK_INTERFACE.recoveryContractVersion, deadlineContractVersion: 1,
       wslFixtureExceptionVersion: 1, retainedEvidenceCheckVersion: 1,
-      trustedFixtureCheckVersion: 1, evidenceSealVersion: 1, externalEvidenceArchiveVersion: 1 }),
+       trustedFixtureCheckVersion: 1, evidenceSealVersion: 1, externalEvidenceArchiveVersion: 1,
+       compactReceiptVersion }),
     async create({ title, objective, paths = [], blockedBy = [], acceptance = "",
       fixture, parent, labels = [], type = "task" }) {
       if (!title || title.length > 160 || !objective || objective.length > 8000)
@@ -1049,8 +1058,8 @@ export function createWorkTracker({ cwd, actor, binary = "bd", beforeCall, env,
       }
     },
     async check(id, attempt, { command, args = [], budgetMs = 60000, kind = "measurement",
-      expectedExitCodes = [0], cleanup, firstCase, outputDirectories = [], wslFixtureException,
-      trustedFixture, retainedEvidence, env: checkEnvironment }) {
+       expectedExitCodes = [0], cleanup, firstCase, outputDirectories = [], wslFixtureException,
+       trustedFixture, retainedEvidence, retainObservation = false, env: checkEnvironment }) {
       const started = performance.now();
       const { value, work } = await owned(id, attempt);
       if (value.status !== "in_progress") throw new WorkError("state", "Only active work can be checked.");
@@ -1059,6 +1068,8 @@ export function createWorkTracker({ cwd, actor, binary = "bd", beforeCall, env,
       const onWsl = process.platform === "linux" && /microsoft|wsl/i.test(`${release()} ${version()}`);
       const evidence = retainedEvidence === undefined ? undefined : parseRetainedEvidence(retainedEvidence);
       let trustedAction;
+      if (typeof retainObservation !== "boolean" || (trustedFixture !== undefined && retainObservation))
+        throw new WorkError("input", "retainObservation is an ordinary check option and must be a boolean.");
       if (trustedFixture !== undefined) {
         if (typeof trustedFixture !== "string" || !Object.hasOwn(trustedFixtures, trustedFixture) ||
             command !== undefined || args.length || cleanup !== undefined ||
@@ -1163,14 +1174,15 @@ export function createWorkTracker({ cwd, actor, binary = "bd", beforeCall, env,
       } else if (firstCase !== undefined) {
         throw new WorkError("fixture-evidence", "Declare first-case work before attaching platform evidence.");
       }
-      // Every blocking prerequisite protects at least its accepted receipt.
+      // Legacy and explicitly retained prerequisites still protect exact bytes.
       // Check before reserving an owner, creating receipts or launching either
       // command. WSL interop executes outside the Linux mount namespace, and
       // hiding one socket does not close other host IPC/service write routes.
       // Kernel identity, rather than removable WSL environment variables, owns
       // this decision. The fixed evidence verifier launches no caller command.
       const protectsArtifacts = work.retiredArtifacts?.length || work.artifactArchives?.length ||
-        (value.dependencies || []).some(dependency => dependency.dependency_type === "blocks");
+        (onWsl && !isolationException && !evidence && !trustedAction &&
+          (await prerequisites(value)).protectedArtifacts.length);
       if (protectsArtifacts && onWsl && !isolationException && !evidence && !trustedAction)
         throw new WorkError("artifact-protection-unavailable",
           "Protected checks are unavailable on WSL: Windows interop and host IPC escape the Linux read-only filesystem view. No check or cleanup command was launched. Protected Windows ADB and stage6 fixtures cannot run here.");
@@ -1675,6 +1687,10 @@ export function createWorkTracker({ cwd, actor, binary = "bd", beforeCall, env,
         status: terminal.ok ? "complete" : "failed",
       } : undefined;
       let receiptPath = path.relative(root, path.join(context.outputDir, "manifest.json"));
+      const compact = retainObservation === false && !isolationException && !trustedAction && !evidence &&
+        !work.fixture && !allEvidence.length && !historicPaths.length;
+      if (compact)
+        await compactObservation(context.outputDir, terminal, passed && terminal.ok);
       if (isolationException || trustedAction) {
         try {
           const observation = JSON.parse(await readFile(path.join(root, receiptPath), "utf8"));
@@ -1700,6 +1716,7 @@ export function createWorkTracker({ cwd, actor, binary = "bd", beforeCall, env,
       }).sort(([a], [b]) => a.localeCompare(b)));
       const proof = { paths: recordedPaths, sources: recordedSources, prerequisites: upstream.receipts,
         kind, budgetMs, ...isolation,
+        ...(compact && { compactReceiptVersion }),
         ...(trustedAction ? { filesystemIsolation: false, detectionOnly: true,
           trustedFixture: trustedActionReceipt } : {}),
         ...(evidence && { retainedEvidence: evidence }),

@@ -14,7 +14,7 @@ export function registerWorkTool(pi, Type, session) {
       "show/packet {id}; limits {} exposes history, fixture, recovery and deadline contracts;",
       "edit {id,title?,objective?,acceptance?,fixture?} or organization-only {id,parent?,labels?};",
       `note {id,kind:${WORK_INTERFACE.noteKinds.join("|")},text,source?,observedAt?};`,
-      "prepare {id,mode?:direct|delegate,name?}; check {id,attempt,command,args,budgetMs?,kind?:measurement|functional,expectedExitCodes?,cleanup?:{command,args},firstCase?:{report,visualEvidence,manifest?,observationDirectory?},outputDirectories?:string[]};",
+      "prepare {id,mode?:direct|delegate,name?}; check {id,attempt,command,args,budgetMs?,kind?:measurement|functional,retainObservation?:boolean,expectedExitCodes?,cleanup?:{command,args},firstCase?:{report,visualEvidence,manifest?,observationDirectory?},outputDirectories?:string[]};",
       `accept {id,attempt,review?:string}; recover {id,assignee:string|null,status,reason,confirmedStopped:true,operation?:${WORK_INTERFACE.recoveryOperations.join("|")}}.`,
       `Verify recoveryContractVersion:${WORK_INTERFACE.recoveryContractVersion} through the loaded tool.`,
       "refresh-first-case requires original accepted receipt/report/observation/PNG bytes intact, retains additional copies and original-to-retained mappings, and records an atomic qrclipWork.refresh marker.",

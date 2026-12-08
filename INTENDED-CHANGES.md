@@ -555,3 +555,10 @@ include a bead identity. A current explicit Beads attempt/dispatch receipt is
 the link; a busy direct owner or a related session alone cannot establish
 execution on a particular bead. Native DAG history can contain guidance and
 prompts, so it must not be scanned as a substitute for that link.
+
+## Compact ordinary work receipts
+
+- [x] Keep one compact result for ordinary checks; exact evidence routes retain
+  their existing manifests and artifacts.
+- [x] Let prerequisites backed only by compact receipts run without an artifact
+  sandbox while still checking the receipt and source hashes.

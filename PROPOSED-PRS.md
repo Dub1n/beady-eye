@@ -27,6 +27,13 @@ machine restart or the maintainer's live panes.
 
 ## Fork-only integration: guarded checks and opt-in recording
 
+Ordinary checks can publish one compact receipt instead of their event stream.
+The reader still verifies the accepted receipt and source hashes; only a
+versioned compact prerequisite drops its prior filesystem protection demand.
+An explicit full observation, a first case, a retained-evidence check, and a
+named trusted fixture retain the existing artifact contract. Validate a real
+tracker and the operator's installed writer before upgrading a deployment.
+
 The work test proxy must retain executable mode when fixtures invoke it through
 a symlink; its source bytes and production defaults are unchanged. This repair
 depends only on the existing optional work test helper and can be extracted
