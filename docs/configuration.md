@@ -1,5 +1,5 @@
-> Fork additions: [compact rows, navigation and passive OmO activity](passive-activity.md)
-> documents `[omo.<project>]`, `[fixture_filters.<project>]`, and the additional
+> Fork additions: see [OmO settings](OMO.md) for `[omo.<project>]` and
+> [Viewer settings](VIEWER.md#fork-settings) for `[fixture_filters.<project>]` and the additional
 > `[row]` options. Those sections supersede upstream row/navigation defaults below.
 > Writer permissions and named fixtures belong in the operator's
 > [work policy](work-integration.md), not in viewer settings. Configuring a
@@ -1518,4 +1518,15 @@ why `bdi` runs each project's own `bd` through its environment, and refuses to
 fall back to its own when that fails. Upgrading a project's bd to another
 version older than 1.3.0 migrates its tracker on the first read afterwards.
 Upgrading it to 1.3.0 fails every read until something else migrates the store.
-`design.md`'s *Reading a tracker is not leaving it alone* has the measurements.
+See [the historical tracker-read measurements](archive/docs/design.md#reading-a-tracker-is-not-leaving-it-alone).
+
+## Guarded dispatch receipt lookups (optional fork integration)
+
+An operator-configured guarded writer can send a receipt lookup to `bdi watch`
+alongside its ordinary project change. See the [work contract](work-integration.md) for
+`work-watcher-hints.json`. There is no new polling interval. The fast path
+requires a configured local project and a supported embedded Beads 1.3.4
+store. An absent or ambiguous route, including a classic server route, uses
+the existing full-read fallback. The Viewer only applies a binding to the
+default guarded metadata paths with a configured Observer; it does not grant
+permission or treat the dispatch as live activity.

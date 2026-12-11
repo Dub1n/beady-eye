@@ -211,7 +211,7 @@ No fresh live Herdr-pane, macOS or full Nix validation is claimed.
 ## 0.43.0 tree controls, filtering and viewport follow-up
 
 Implemented the checked items in the tree/search follow-up in
-[INTENDED-CHANGES.md](../INTENDED-CHANGES.md). [AGENTS.md](../AGENTS.md) now makes
+[the archived intent checklist](archive/INTENDED-CHANGES.md). [AGENTS.md](../AGENTS.md) now makes
 maintaining that checklist, the user guide and [PROPOSED-PRS.md](../PROPOSED-PRS.md)
 part of future changes. The proposal catalogue records extraction boundaries and
 readiness requirements; no contribution has been submitted upstream.
