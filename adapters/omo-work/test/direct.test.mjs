@@ -17,7 +17,10 @@ test("direct launch pins the policy and workspace without replacing guard hooks"
   assert.deepEqual(h.tools.map(tool => tool.name), ["beads_work"]);
   await execute(h, ctx, "limits");
   assert.match((await h.emit(task({ prompt: "No marker" }), ctx)).reason, /prepared work marker/);
-  assert.ok((await project.calls()).every(args => args.includes("--readonly") && args.includes("where")));
+  const calls = await project.calls();
+  assert.ok(calls.length > 0, "startup verifies the embedded route");
+  assert.ok(calls.every(args => args.includes("--readonly") && args.includes("context")),
+    "startup uses only the read-only embedded route probe");
 
   await launch(h, h.ctx(other.cwd));
   assert.match(startupErrors.pop(), /outside the approved workspace/);
