@@ -15,6 +15,12 @@ verify opt-in activation on both toolchains before proposing upstream.
 
 ## Startup recovery and honest source diagnostics
 
+For the fork's installed Herdr launcher, keep a `bd` already on PATH and
+use the local executable directory only when it contains an executable
+`bd` and the inherited PATH has none. Preserve standalone arguments and the
+opt-in changes socket. Any extraction should keep the
+launcher behavior and its startup tests together.
+
 Extract the passive diagnostics and Herdr executable selection independently:
 report CLI startup, invalid session lists, Dolt connection failures and
 missing login runtime directories without copying tool stderr into the view.

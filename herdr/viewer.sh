@@ -3,7 +3,8 @@
 set -eu
 
 viewer_dir="$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)"
-if [ -n "${HOME:-}" ]; then
+if ! command -v bd >/dev/null 2>&1 &&
+  [ -n "${HOME:-}" ] && [ -f "$HOME/.local/bin/bd" ] && [ -x "$HOME/.local/bin/bd" ]; then
   PATH="${PATH:+$PATH:}$HOME/.local/bin"
   export PATH
 fi
