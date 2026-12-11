@@ -61,6 +61,9 @@ even when `herdr` is not on the pane's `PATH`.
 
 ### Optional Herdr startup
 
+- [x] Default the plugin pane to its project without plugin configuration,
+  and preserve the Viewer's failure status when the pane prompt closes.
+
 Normal Viewer launches do not start a database. To opt in to restoration on
 server startup, use `sh herdr/configure.sh startup /absolute/project [session]`.
 This selects a Herdr session and a project-local Dolt server; embedded, proxied

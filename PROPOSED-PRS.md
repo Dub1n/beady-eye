@@ -34,6 +34,12 @@ use the local executable directory only when it contains an executable
 opt-in changes socket. Any extraction should keep the
 launcher behavior and its startup tests together.
 
+The pane entry point preserves the Viewer's exit status after Enter or EOF.
+Its default project focus does not require a plugin config directory.
+Keep the entry point, installed wrapper, and shell fixtures together; leave
+explicit arguments and standalone installs unchanged. The shared readiness
+gate still applies to an upstream extraction.
+
 Extract the passive diagnostics and Herdr executable selection independently:
 report CLI startup, invalid session lists, Dolt connection failures and
 missing login runtime directories without copying tool stderr into the view.

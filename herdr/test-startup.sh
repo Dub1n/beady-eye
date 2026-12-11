@@ -1,7 +1,7 @@
 #!/bin/sh
 # Fixture checks for the installed wrapper and explicit beads handoff.
 set -eu
-unset HERDR_SOCKET_PATH HERDR_BIN_PATH HERDR_PLUGIN_CONFIG_DIR
+unset HERDR_SOCKET_PATH HERDR_BIN_PATH HERDR_PLUGIN_CONFIG_DIR BDI_HERDR_PANE
 
 root="$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)"
 tmp="$(mktemp -d)"
@@ -10,6 +10,7 @@ trap 'rm -rf "$tmp"' EXIT HUP INT TERM
 repo="$tmp/repo"
 mkdir -p "$repo/herdr" "$tmp/fake-bin" "$tmp/home/.local/bin" "$tmp/project/.beads" "$tmp/caller"
 cp "$root/herdr/build.sh" "$repo/herdr/build.sh"
+cp "$root/herdr/eye.sh" "$repo/herdr/eye.sh"
 cp "$root/herdr/viewer.sh" "$repo/herdr/viewer.sh"
 cp "$root/herdr/with-beads.sh" "$repo/herdr/with-beads.sh"
 cp "$root/herdr/startup.sh" "$repo/herdr/startup.sh"
@@ -60,6 +61,23 @@ cp "$tmp/home/.local/bin/bd" "$tmp/fake-bin/bd"
 output="$(HOME="$tmp/home" PATH="$tmp/fake-bin:/usr/bin:/bin" "$tmp/linked-bin/bdi")"
 printf '%s\n' "$output" | grep -Fx "bd=$tmp/fake-bin/bd" >/dev/null
 printf '%s\n' "$output" | grep -Fx "path=$tmp/fake-bin:/usr/bin:/bin" >/dev/null
+if printf '%s\n' "$output" | grep -Fx 'arg=<--start-in-project>' >/dev/null; then
+  echo 'standalone launch unexpectedly focused its project' >&2
+  exit 1
+fi
+pane() {
+  HOME="$tmp/home" PATH="$tmp/fake-bin:/usr/bin:/bin" HERDR_PLUGIN_ROOT="$repo" \
+    sh "$repo/herdr/eye.sh" "$@"
+}
+output="$(pane)"
+printf '%s\n' "$output" | grep -Fx 'arg=<--start-in-project>' >/dev/null
+for input in "$tmp/enter" /dev/null; do
+  printf '\n' >"$tmp/enter"
+  status=0
+  BINARY_STATUS=23 pane <"$input" >"$tmp/pane-output" 2>&1 || status=$?
+  [ "$status" -eq 23 ]
+  grep -F 'bdi exited 23.' "$tmp/pane-output" >/dev/null
+done
 if HOME="$tmp/home" PATH="$tmp/fake-bin:/usr/bin:/bin" BINARY_STATUS=23 "$tmp/linked-bin/bdi" >/dev/null 2>&1; then
   echo 'viewer wrapper did not preserve the binary exit status' >&2
   exit 1
@@ -191,15 +209,20 @@ if sh "$setup" private-socket "$tmp/other/changes.sock"; then
   exit 1
 fi
 [ "$(cat "$HERDR_PLUGIN_CONFIG_DIR/changes-socket")" = "$socket" ]
-output="$(HOME="$tmp/home" "$tmp/linked-bin/bdi")"
+output="$(pane)"
 printf '%s\n' "$output" | grep -Fx 'arg=<--start-in-project>' >/dev/null
 printf '%s\n' "$output" | grep -Fx 'arg=<--socket>' >/dev/null
 printf '%s\n' "$output" | grep -Fx "arg=<$socket>" >/dev/null
-output="$(HOME="$tmp/home" "$tmp/linked-bin/bdi" --version)"
+output="$(pane --version)"
 printf '%s\n' "$output" | grep -Fx 'arg=<--version>' >/dev/null
 if printf '%s\n' "$output" | grep -Ex 'arg=<--(socket|start-in-project)>' >/dev/null; then
   echo 'the installed wrapper changed an explicit command line' >&2
   exit 1
 fi
+printf '%s\n' 'relative.sock' >"$HERDR_PLUGIN_CONFIG_DIR/changes-socket"
+status=0
+pane </dev/null >"$tmp/pane-output" 2>&1 || status=$?
+[ "$status" -eq 2 ]
+grep -F 'changes-socket must name an absolute socket path' "$tmp/pane-output" >/dev/null
 
 echo 'startup shell fixtures passed'

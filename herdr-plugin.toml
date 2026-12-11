@@ -21,7 +21,7 @@ command = ["sh", "herdr/startup.sh"]
 id = "eye"
 title = "bdi"
 placement = "split"
-command = ["sh", "-c", "\"$HERDR_PLUGIN_ROOT/bin/bdi\" || { printf '\\nbdi exited %s. Press Enter to close.' \"$?\"; read -r _; }"]
+command = ["sh", "-c", "exec sh \"$HERDR_PLUGIN_ROOT/herdr/eye.sh\""]
 
 [[actions]]
 id = "open"
