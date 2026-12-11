@@ -28,6 +28,9 @@ from observe_work_pane_projection import Json
 
 MAX_RECORDS: Final = 10_000
 MAX_LINE: Final = 1 << 20
+EDIT_ACTOR: Final = re.compile(
+    r"omo:edit:[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}"
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -57,12 +60,13 @@ class Canary:
     def matches(self, event: Json) -> bool:
         match event:
             case {
-                "op": "update", "issue_id": issue_id, "actor": actor,
+                "op": "update", "issue_id": issue_id, "actor": str(actor),
                 "issue": {"id": row_id, "title": title},
             }:
                 return issue_id == row_id == self.bead and (
                     title == self.title and (
-                        actor.startswith("omo:edit:") if self.hosted else actor == self.actor
+                        EDIT_ACTOR.fullmatch(actor) is not None
+                        if self.hosted else actor == self.actor
                     )
                 )
             case _:
@@ -130,12 +134,12 @@ def hosted_receipt_matches(receipt: Json, canary: Canary, event: Json) -> bool:
     match receipt:
         case {
             "operation": "edit", "id": bead, "title": title,
-            "tool": "beads_work", "writer": "root", "journalActor": actor,
+            "tool": "beads_work", "writer": "root", "journalActor": str(actor),
         }:
             return (
                 bead == canary.bead and title == canary.title
                 and actor == event.get("actor")
-                and re.fullmatch(r"omo:edit:[0-9a-fA-F-]{36}", actor) is not None
+                and EDIT_ACTOR.fullmatch(actor) is not None
             )
         case _:
             return False
