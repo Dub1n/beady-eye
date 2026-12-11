@@ -13,6 +13,16 @@ available. This does not change the Viewer's treatment of active hooks.
 Extract independently of Viewer changes; run the contribution checks and
 verify opt-in activation on both toolchains before proposing upstream.
 
+## Viewer workspace controls
+
+Treat workspace focus, counted diagnostics and workspace details as
+presentation over the acquired snapshot. Keep project-qualified identity,
+leave global diagnostics at all-workspaces scope, and do not duplicate an
+error already represented by a workspace header. Session-local hidden rows
+and non-pane previews can be extracted separately. Retain focused launch
+and widening, narrow and wide PTY interactions, and coverage for read errors.
+Check upstream shortcuts and the shared contribution gate before extracting.
+
 ## Startup recovery and honest source diagnostics
 
 For the fork's installed Herdr launcher, keep a `bd` already on PATH and

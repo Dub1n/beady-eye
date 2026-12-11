@@ -89,6 +89,7 @@ pub(super) fn lay_out(
             completed: show_completed,
             preserve: None,
         },
+        None,
     )
 }
 
@@ -106,13 +107,14 @@ pub(super) fn lay_out_preserving(
     rooted: &[Rooted],
     row: &row::Layout,
     visibility: Visibility<'_>,
+    workspace: Option<&str>,
 ) -> Drawn {
     let Visibility {
         fixtures: show_fixtures,
         completed: show_completed,
         preserve: preserve_completed,
     } = visibility;
-    Layout::new(
+    let mut layout = Layout::new(
         snapshot,
         facts,
         folds,
@@ -123,8 +125,9 @@ pub(super) fn lay_out_preserving(
         show_fixtures,
         show_completed,
         preserve_completed,
-    )
-    .draw()
+    );
+    layout.workspace = workspace;
+    layout.draw()
 }
 
 /// Every line the snapshot draws as one `Vec`, for a test to read whole.
@@ -162,10 +165,10 @@ pub(super) fn draw_beneath_every_fold(
     folds: &Folds,
     rooted: &[Rooted],
     also: &[Handle],
-    row: &row::Layout,
+    (row, workspace): (&row::Layout, Option<&str>),
     visibility: Visibility<'_>,
 ) -> Drawn {
-    Layout::new(
+    let mut layout = Layout::new(
         snapshot,
         facts,
         folds,
@@ -176,8 +179,9 @@ pub(super) fn draw_beneath_every_fold(
         visibility.fixtures,
         visibility.completed,
         visibility.preserve,
-    )
-    .draw()
+    );
+    layout.workspace = workspace;
+    layout.draw()
 }
 
 #[cfg(test)]
@@ -369,7 +373,7 @@ fn group_of(
                 hidden.filter(|hidden| hidden.findings).count(),
             )
         }
-        _ => (group_items(snapshot, kind, project).len(), 0),
+        _ => (group_items(snapshot, kind, project, rooted).len(), 0),
     };
     (count > 0).then_some(Group {
         kind,
@@ -403,7 +407,7 @@ pub(super) fn every_group(
 pub(super) fn group_holding(snapshot: &Snapshot, key: &ItemKey) -> Option<Handle> {
     every_group(snapshot)
         .find(|(kind, project)| {
-            group_items(snapshot, *kind, project.as_deref())
+            group_items(snapshot, *kind, project.as_deref(), &[])
                 .iter()
                 .any(|item| item_key(item).as_ref() == Some(key))
         })
@@ -469,6 +473,7 @@ struct Layout<'a> {
     /// The beads the forest is rooted at, where the reader has rooted it at
     /// any. Nothing is drawn outside what hangs beneath them.
     rooted: &'a [Rooted],
+    workspace: Option<&'a str>,
     /// Whether to draw what a shut fold hides as well.
     beneath_shut: bool,
     /// What each bead's row is drawn by, which says which cells a subtree
@@ -512,6 +517,7 @@ impl<'a> Layout<'a> {
             facts,
             folds,
             rooted,
+            workspace: None,
             beneath_shut,
             row,
             show_fixtures,
@@ -531,11 +537,15 @@ impl<'a> Layout<'a> {
         // the first frame of a run. Walking the projects rather than the
         // trees is what lets one be drawn before it has any.
         for project in &self.snapshot.projects {
-            if project_drawn(self.snapshot, project, self.rooted) {
+            if self.workspace == Some(project.as_str())
+                || project_drawn(self.snapshot, project, self.rooted)
+            {
                 lines.push(self.draw_project(project));
             }
         }
-        self.draw_groups(&mut lines);
+        if self.workspace.is_none() {
+            self.draw_groups(&mut lines);
+        }
         // Asked of the drawn lines rather than of the snapshot's fields, so
         // a later kind of line cannot be left out of the question.
         if lines.is_empty() {
@@ -632,6 +642,7 @@ impl<'a> Layout<'a> {
             place: None,
             content: Content::Project(ProjectLine {
                 every_root_read: self.snapshot.every_root_read(&project),
+                failure: project_failure(self.snapshot, &project),
                 counts: self.facts.project(&project),
                 project: project.clone(),
             }),
@@ -758,7 +769,10 @@ impl<'a> Layout<'a> {
                     })
                     .collect()
             }
-            _ => self.draw_items(group_items(self.snapshot, kind, project.as_deref()), trunk),
+            _ => self.draw_items(
+                group_items(self.snapshot, kind, project.as_deref(), self.rooted),
+                trunk,
+            ),
         };
         if project.is_some() {
             trunk.pop();
@@ -810,6 +824,17 @@ impl<'a> Layout<'a> {
             counted,
         )
     }
+}
+
+pub(super) fn project_failure(
+    snapshot: &Snapshot,
+    project: &str,
+) -> Option<crate::model::snapshot::FailedProject> {
+    snapshot
+        .failed_projects
+        .iter()
+        .find(|failure| failure.project == project)
+        .cloned()
 }
 
 /// One tree being drawn: the tree, what it answered when the snapshot was
@@ -1841,11 +1866,20 @@ impl Layout<'_> {
 
 /// The things one group holds. `project` is the project the group is one of,
 /// where it is a project's own.
-fn group_items(snapshot: &Snapshot, kind: GroupKind, project: Option<&str>) -> Vec<Item> {
+fn group_items(
+    snapshot: &Snapshot,
+    kind: GroupKind,
+    project: Option<&str>,
+    rooted: &[Rooted],
+) -> Vec<Item> {
     match kind {
         GroupKind::FailedProjects => snapshot
             .failed_projects
             .iter()
+            .filter(|failure| {
+                !snapshot.projects.contains(&failure.project)
+                    || !project_drawn(snapshot, &failure.project, rooted)
+            })
             .cloned()
             .map(Item::Failed)
             .collect(),
@@ -1876,7 +1910,7 @@ fn group_items(snapshot: &Snapshot, kind: GroupKind, project: Option<&str>) -> V
 
 /// The one line of a forest with nothing in it. Under no tree and in no
 /// group, because there is neither: it stands for the whole screen.
-fn nothing_to_draw() -> Line {
+pub(super) fn nothing_to_draw() -> Line {
     Line {
         prefix: String::new(),
         depth: 0,

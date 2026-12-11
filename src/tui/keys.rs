@@ -64,7 +64,7 @@ pub(super) const BINDINGS: &[Binding] = &[
     Binding {
         keys: &[alone(KeyCode::Enter, "Enter")],
         action: Action::ShowBead,
-        does: "show the selected bead, or focus its pane from the bead view",
+        does: "show bead or workspace details; in bead details, focus its pane",
         hint: None,
     },
     Binding {
@@ -76,7 +76,7 @@ pub(super) const BINDINGS: &[Binding] = &[
     Binding {
         keys: &[alone(KeyCode::Char(' '), "Space")],
         action: Action::ShowBead,
-        does: "show the selected bead, as Enter",
+        does: "show details, as Enter",
         hint: None,
     },
     Binding {
@@ -101,6 +101,18 @@ pub(super) const BINDINGS: &[Binding] = &[
         keys: &[alone(KeyCode::Char('x'), "x")],
         action: Action::ToggleFixtures,
         does: "show or hide records excluded by configured rules",
+        hint: None,
+    },
+    Binding {
+        keys: &[alone(KeyCode::Char('h'), "h")],
+        action: Action::HideRow,
+        does: "hide the selected row, or unhide it when revealed",
+        hint: None,
+    },
+    Binding {
+        keys: &[alone(KeyCode::Char('H'), "Shift+H")],
+        action: Action::RevealHidden,
+        does: "show or hide manually hidden rows",
         hint: None,
     },
     Binding {
@@ -160,7 +172,7 @@ pub(super) const BINDINGS: &[Binding] = &[
     Binding {
         keys: &[alone(KeyCode::Char('t'), "t")],
         action: Action::ToggleTail,
-        does: "hide or show the pane's output under the forest",
+        does: "hide or show the preview under the forest",
         hint: None,
     },
     Binding {
@@ -272,7 +284,7 @@ pub(super) const BINDINGS: &[Binding] = &[
         hint: None,
     },
     Binding {
-        keys: &[alone(KeyCode::Left, "Left"), alone(KeyCode::Char('h'), "h")],
+        keys: &[alone(KeyCode::Left, "Left")],
         action: Action::CollapseOrParent,
         does: "collapse, then select the parent",
         hint: None,
@@ -292,11 +304,11 @@ pub(super) const BINDINGS: &[Binding] = &[
     Binding {
         keys: &[alone(KeyCode::Backspace, "BkSp")],
         action: Action::RootUp,
-        does: "reveal the displayed root's parent level",
+        does: "go up one bead level, or from the project to all projects",
         hint: None,
     },
     Binding {
-        keys: &[alone(KeyCode::Home, "Home"), alone(KeyCode::Char('H'), "H")],
+        keys: &[alone(KeyCode::Home, "Home")],
         action: Action::Home,
         does: "restore the default current-work forest",
         hint: None,
@@ -621,6 +633,8 @@ pub(super) mod tests {
             Action::ToggleFilter,
             Action::ToggleCompleted,
             Action::ToggleFixtures,
+            Action::HideRow,
+            Action::RevealHidden,
             Action::ToggleDependencies,
             Action::RootSelected,
             Action::RootUp,
@@ -667,6 +681,8 @@ pub(super) mod tests {
                 | Action::ToggleFilter
                 | Action::ToggleCompleted
                 | Action::ToggleFixtures
+                | Action::HideRow
+                | Action::RevealHidden
                 | Action::ToggleDependencies
                 | Action::RootSelected
                 | Action::RootUp
@@ -909,7 +925,7 @@ pub(super) mod tests {
             (key(KeyCode::Down), Action::Move(Motion::NextRow)),
             (key(KeyCode::Char('k')), Action::Move(Motion::PreviousRow)),
             (key(KeyCode::Up), Action::Move(Motion::PreviousRow)),
-            (key(KeyCode::Char('h')), Action::CollapseOrParent),
+            (key(KeyCode::Char('h')), Action::HideRow),
             (key(KeyCode::Left), Action::CollapseOrParent),
             (key(KeyCode::Char('l')), Action::ExpandOrChild),
             (key(KeyCode::Right), Action::ExpandOrChild),
@@ -931,8 +947,12 @@ pub(super) mod tests {
             (key(KeyCode::Esc), Action::Back),
             (key(KeyCode::Char('y')), Action::CopyId),
             (key(KeyCode::Home), Action::Home),
-            (key(KeyCode::Char('H')), Action::Home),
+            (key(KeyCode::Char('H')), Action::RevealHidden),
             (key(KeyCode::Backspace), Action::RootUp),
+            (
+                KeyEvent::new(KeyCode::Backspace, KeyModifiers::SHIFT),
+                Action::RootUp,
+            ),
             (key(KeyCode::Char('g')), Action::Move(Motion::FirstRow)),
             (key(KeyCode::Char('a')), Action::ToggleFilter),
             (key(KeyCode::Char('z')), Action::ToggleCompleted),

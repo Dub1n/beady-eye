@@ -12,6 +12,21 @@ from the [work writer](work-integration.md). Build and verify one local
 release as described in [local work distribution](local-work-distribution.md).
 Starting `bdi` does not activate the writer or change its project policy.
 
+## Workspace navigation
+
+The Herdr entry starts focused on the pane's project while retaining the other
+configured projects. Backspace moves out one root level or from a workspace
+to all workspaces. Ctrl+Space or Alt+click roots the selected bead within
+its workspace. Click a workspace or warning group heading to fold it;
+Enter or double-click opens bead or workspace details.
+
+Warnings show their count at the fold marker. A represented workspace's
+tracker error is shown on its header and in its details rather than
+duplicated in the global error group. The preview shows pane output when
+available and contextual details otherwise. Press `h` to hide a row and
+Shift+H to reveal hidden rows, then `h` on a revealed row to restore it.
+Hiding changes only the current Viewer session, not tracker data.
+
 ## Interpreting a focused tree
 
 A focus limits which tree is drawn, not which project owns the work. When
@@ -49,8 +64,9 @@ Homebrew/crates.io/releases are upstream builds and do not contain these changes
 
 ### Restore after WSL or Herdr restarts
 
-The plugin launcher appends `$HOME/.local/bin` to the inherited PATH without
-sourcing shell profiles. Inside a Herdr session, BDI uses the absolute
+If `bd` is missing from PATH and `$HOME/.local/bin/bd` is executable, the
+Viewer launcher appends that directory without sourcing shell profiles.
+Inside a Herdr session, BDI uses the absolute
 `HERDR_BIN_PATH` supplied by Herdr for agent discovery, even if `herdr` is not
 on PATH. Per-project Beads environments still take precedence for tracker reads.
 

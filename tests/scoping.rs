@@ -17,6 +17,7 @@ use std::path::{Path, PathBuf};
 use std::process::Output;
 
 use terminal::bdi_on_pipes;
+use terminal::driver::{Driven, GIVING_UP};
 
 /// Both projects point at the directory holding the config, which holds no
 /// tracker — so each one bdi reads fails to read, and says so under its own
@@ -99,6 +100,42 @@ fn a_config_naming_two_projects_apart(named: &str) -> (PathBuf, PathBuf, PathBuf
 /// mentioned somewhere in a pane's path is not mistaken for one bdi read.
 fn named_in(snapshot: &str, project: &str) -> bool {
     snapshot.contains(&format!("\"project\": \"{project}\""))
+}
+
+#[test]
+fn the_herdr_startup_focus_can_be_widened_in_the_same_pane() {
+    use std::time::Duration;
+    use terminal::contains;
+    use terminal::shims::ShimmedTracker;
+
+    let (config, arkham, _) = a_config_naming_two_projects_apart("herdr-startup-focus");
+    let tracker = ShimmedTracker::beside(&arkham);
+    tracker.holds_for(
+        "arkham",
+        r#"[{"id":"ark-1","title":"catalogue the folios","status":"open","priority":2,"issue_type":"task"}]"#,
+    );
+    tracker.holds_for(
+        "kadath",
+        r#"[{"id":"kad-1","title":"map the causeway","status":"open","priority":2,"issue_type":"task"}]"#,
+    );
+    let mut bdi = Driven::bdi_with_arguments(
+        24,
+        100,
+        arkham,
+        &["--config", config.to_str().unwrap(), "--start-in-project"],
+        &tracker.environment(),
+    );
+    bdi.read_until(b"arkham", GIVING_UP);
+    bdi.settle(Duration::from_millis(150), GIVING_UP);
+    assert!(!contains(&bdi.everything(), b"kadath"));
+
+    // Herdr can deliver the same Backspace byte with or without Shift.
+    bdi.send(b"\x7f");
+    bdi.read_until(b"kadath", GIVING_UP);
+    let redraw = bdi.resize(25, 100);
+    let screen = bdi.answer_to(redraw, GIVING_UP);
+    assert!(contains(&screen, b"arkham"));
+    assert!(contains(&screen, b"kadath"));
 }
 
 /// The whole of the feature, end to end, with the unscoped run as its

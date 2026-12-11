@@ -22,7 +22,7 @@ use crate::view::lines::{Content, Line, Waiting};
 use crate::view::row::{self, Widths};
 
 use super::facts::Facts;
-use super::handle::{names, Handle};
+use super::handle::{hidden_key, names, Handle, HiddenKey};
 use super::layout;
 use super::spine::Stand;
 
@@ -35,6 +35,7 @@ pub struct Drawn {
     /// What a subtree left undrawn is drawn from. Nothing where every line
     /// was handed over drawn.
     ground: Option<Arc<Ground>>,
+    hidden_rows: std::collections::BTreeSet<usize>,
 }
 
 /// What the lines were drawn from, kept for the subtrees not drawn yet.
@@ -214,6 +215,7 @@ impl Drawn {
             rows,
             widths: Widths::default(),
             ground: ground.map(Arc::new),
+            hidden_rows: Default::default(),
         };
         drawn.widths = drawn.widest(layout);
         drawn
@@ -239,6 +241,70 @@ impl Drawn {
 
     pub fn len(&self) -> usize {
         self.rows
+    }
+
+    pub(super) fn is_hidden(&self, at: usize) -> bool {
+        self.hidden_rows.contains(&at)
+    }
+
+    pub(super) fn filter_hidden(
+        self,
+        overrides: &std::collections::BTreeMap<HiddenKey, bool>,
+        reveal: bool,
+        row: &row::Layout,
+    ) -> Self {
+        if overrides.is_empty() {
+            return self;
+        }
+
+        struct Projection<'a> {
+            ground: Option<&'a Ground>,
+            overrides: &'a std::collections::BTreeMap<HiddenKey, bool>,
+            reveal: bool,
+            next: usize,
+            hidden: std::collections::BTreeSet<usize>,
+        }
+        impl Projection<'_> {
+            fn node(&mut self, node: &Node, inherited: bool) -> Option<Node> {
+                let hidden = hidden_key(&node.line)
+                    .and_then(|key| self.overrides.get(&key).copied())
+                    .unwrap_or(inherited);
+                let at = self.next;
+                self.next += 1;
+                let children: Vec<_> = node
+                    .children(self.ground)
+                    .iter()
+                    .filter_map(|child| self.node(child, hidden))
+                    .collect();
+                if hidden && !self.reveal && children.is_empty() {
+                    self.next = at;
+                    return None;
+                }
+                if hidden {
+                    self.hidden.insert(at);
+                }
+                Some(Node::drawn(node.line.clone(), children))
+            }
+        }
+
+        let mut projection = Projection {
+            ground: self.ground(),
+            overrides,
+            reveal,
+            next: 0,
+            hidden: Default::default(),
+        };
+        let mut top: Vec<_> = self
+            .top
+            .iter()
+            .filter_map(|node| projection.node(node, false))
+            .collect();
+        if top.is_empty() {
+            top.push(Node::drawn(layout::nothing_to_draw(), Vec::new()));
+        }
+        let mut result = Self::over(top, None, row);
+        result.hidden_rows = projection.hidden;
+        result
     }
 
     /// The line on a row, where the forest draws that many.
@@ -483,6 +549,7 @@ impl PartialEq for Drawn {
     /// otherwise.
     fn eq(&self, other: &Self) -> bool {
         self.rows == other.rows
+            && self.hidden_rows == other.hidden_rows
             && Same {
                 this: self,
                 that: other,

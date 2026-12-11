@@ -25,7 +25,7 @@ use crate::view::{Action, Motion, Notch};
 pub use drawn::Drawn;
 use drawn::{Beneath, Node};
 use facts::{Facts, TreeFacts};
-use handle::{handle_of, root_handle, selectable, Folds, Handle};
+use handle::{handle_of, hidden_key, root_handle, selectable, Folds, Handle, HiddenKey};
 use layout::Rooted;
 pub use ready::ready_list;
 use ready::List;
@@ -71,6 +71,9 @@ pub struct Forest {
     snapshot: Snapshot,
     source: Snapshot,
     ownership: bool,
+    project_focus: Option<String>,
+    hidden_rows: BTreeMap<HiddenKey, bool>,
+    reveal_hidden: bool,
     /// What layout reads of the snapshot, answered when it was taken.
     facts: Arc<Facts>,
     folds: Folds,
@@ -153,6 +156,9 @@ pub fn flatten(snapshot: Snapshot) -> Forest {
         snapshot,
         source,
         ownership: true,
+        project_focus: None,
+        hidden_rows: BTreeMap::new(),
+        reveal_hidden: false,
         folds: Folds::default(),
         spine,
         spines,
@@ -185,6 +191,10 @@ impl Forest {
     /// The visible lines, in render order.
     pub fn lines(&self) -> &Drawn {
         &self.lines
+    }
+
+    pub(crate) fn row_hidden(&self, at: usize) -> bool {
+        self.lines.is_hidden(at)
     }
 
     /// Open on the first root rather than on the project above it. A project
@@ -551,7 +561,7 @@ impl Forest {
             &self.folds,
             &[],
             &[],
-            &self.layout,
+            (&self.layout, None),
             layout::Visibility {
                 fixtures: self.show_fixtures,
                 completed: self.show_completed,
@@ -738,6 +748,7 @@ impl Forest {
                 false
             }
             Action::Home => {
+                self.project_focus = None;
                 self.focused.clear();
                 self.named.clear();
                 self.named_at_launch = false;
@@ -830,6 +841,30 @@ impl Forest {
                 self.show_fixtures = !self.show_fixtures;
                 true
             }
+            Action::HideRow => {
+                let Some(key) = self.lines.get(self.selected).and_then(hidden_key) else {
+                    return false;
+                };
+                if !self.row_hidden(self.selected) {
+                    self.hidden_rows.insert(key, true);
+                } else if self
+                    .parent_of(self.selected)
+                    .is_some_and(|parent| self.row_hidden(parent))
+                {
+                    self.hidden_rows.insert(key, false);
+                } else {
+                    self.hidden_rows.remove(&key);
+                }
+                self.lay_out();
+                self.reveal();
+                return true;
+            }
+            Action::RevealHidden => {
+                self.reveal_hidden = !self.reveal_hidden;
+                self.lay_out();
+                self.reveal();
+                return true;
+            }
             // Laid out as it switches, so there is nothing left to compare:
             // the list and the trees are never the same screen.
             Action::ToggleReadyList => {
@@ -914,6 +949,11 @@ impl Forest {
             .or_else(|| self.focused.first())
             .cloned()
         else {
+            if self.project_focus.take().is_some() {
+                self.lay_out();
+                self.reveal();
+                return true;
+            }
             return false;
         };
         let parent = root
@@ -966,6 +1006,7 @@ impl Forest {
         };
         self.named.clear();
         self.named_at_launch = false;
+        self.project_focus = Some(key.project.clone());
         self.focused = vec![place.clone()];
         self.answer();
         self.cursor = Some(Handle::Bead(place));
@@ -1016,6 +1057,11 @@ impl Forest {
             self.focused = vec![place];
             self.answer();
         }
+    }
+
+    pub(crate) fn focus_project(&mut self, project: Option<String>) {
+        self.project_focus = project;
+        self.lay_out();
     }
 
     /// Where a focused bead is in the snapshot just taken, or nothing where
@@ -1405,12 +1451,12 @@ impl Forest {
     fn drawn_beneath_every_fold(&self, also: &[Handle]) -> Drawn {
         let rooted = self.rooted();
         layout::draw_beneath_every_fold(
-            &self.snapshot,
+            &self.workspace_snapshot(),
             &self.facts,
             &self.folds,
             &rooted,
             also,
-            &self.layout,
+            (&self.layout, self.project_focus.as_deref()),
             layout::Visibility {
                 fixtures: self.show_fixtures,
                 completed: self.show_completed,
@@ -1861,11 +1907,17 @@ impl Forest {
     /// In the ready list they are the beads its rows draw, so a search lands
     /// on a bead the list shows or finds nothing.
     fn restricted_sought(&self, sought: Sought) -> Sought {
+        let in_workspace = |project: &str| {
+            self.project_focus
+                .as_deref()
+                .is_none_or(|workspace| workspace == project)
+        };
         let allowed = self
             .snapshot
             .trees
             .iter()
             .chain(&self.snapshot.collected)
+            .filter(|tree| in_workspace(&tree.project))
             .flat_map(|tree| {
                 tree.beads
                     .iter()
@@ -1883,7 +1935,7 @@ impl Forest {
                     .map(|bead| bead.key())
             })
             .collect();
-        if self.layout.compact {
+        if self.layout.compact || self.project_focus.is_some() {
             sought.restricted(allowed)
         } else {
             sought
@@ -1901,6 +1953,7 @@ impl Forest {
             &self.facts,
             &self.rooted(),
             sought,
+            self.project_focus.as_deref(),
         ))
     }
 
@@ -2134,7 +2187,7 @@ impl Forest {
         }
         self.settle_cursor();
         let rooted = self.rooted();
-        let mut view = self.snapshot.clone();
+        let mut view = self.workspace_snapshot();
         if !self.show_fixtures {
             view.trees.retain(|tree| {
                 let excluded_root = tree
@@ -2177,7 +2230,9 @@ impl Forest {
                 completed: self.show_completed,
                 preserve: self.preserve_completed.as_ref(),
             },
+            self.project_focus.as_deref(),
         );
+        let drawn = drawn.filter_hidden(&self.hidden_rows, self.reveal_hidden, &self.layout);
         let was = std::mem::replace(&mut self.lines, drawn);
         if self.find_cursor().is_none() {
             // The line the cursor named is not drawn — an ancestor is folded
@@ -2202,13 +2257,18 @@ impl Forest {
     fn lay_out_list(&mut self, list: &List) -> Drawn {
         let drawn = ready::lay_out(
             list,
-            &self.snapshot,
+            &self.workspace_snapshot(),
             &self.facts,
             &self.rooted(),
             &self.unblocking,
             &self.layout,
-            (&self.search_filter, self.show_fixtures),
+            (
+                &self.search_filter,
+                self.show_fixtures,
+                self.project_focus.as_deref(),
+            ),
         );
+        let drawn = drawn.filter_hidden(&self.hidden_rows, self.reveal_hidden, &self.layout);
         let was = std::mem::replace(&mut self.lines, drawn);
         if self.find_cursor().is_none() {
             let on = match &self.cursor {
@@ -2228,6 +2288,22 @@ impl Forest {
         }
         self.selected = self.find_cursor().unwrap_or(0);
         was
+    }
+
+    fn workspace_snapshot(&self) -> Snapshot {
+        let mut view = self.snapshot.clone();
+        if let Some(project) = &self.project_focus {
+            view.projects.retain(|name| name == project);
+            view.trees.retain(|tree| &tree.project == project);
+            view.collected.retain(|tree| &tree.project == project);
+            view.hidden_trees.retain(|tree| &tree.project == project);
+            view.failed_projects
+                .retain(|failure| &failure.project == project);
+            view.unattributed.retain(|pane| &pane.project == project);
+            view.unconfigured.clear();
+            view.conflicts.clear();
+        }
+        view
     }
 
     /// Where the filter has taken the cursor's tree into the group holding

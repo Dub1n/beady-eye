@@ -237,6 +237,21 @@ fn the_first_bead_shown() -> Vec<Event> {
     pressed([KeyCode::Char('j'), KeyCode::Enter])
 }
 
+#[test]
+fn a_bead_without_a_pane_previews_its_full_details_body() {
+    let screen = Run::over(THE_DESCRIBED_SUBTREE)
+        .after([walked(), typed("j")])
+        .0;
+    assert!(
+        says(&screen, THE_TOP_OF_THE_BEAD),
+        "the selected bead's description is missing from its preview: {screen:#?}"
+    );
+    assert!(
+        says(&screen, "Today"),
+        "the selected bead's detail prose is missing from its preview: {screen:#?}"
+    );
+}
+
 /// The arrow the window draws to a bead's parent, which the forest draws too
 /// and so can be gone to.
 const A_REFERENCE_THAT_CAN_BE_FOLLOWED: &str = "↑";
@@ -321,6 +336,40 @@ fn a_click_on_the_row_the_selection_rests_on_opens_that_row() {
         Some(THE_TREE),
         "the click landed on the tree's header, and the window that opened is \
          not the tree's"
+    );
+}
+
+#[test]
+fn enter_opens_healthy_workspace_details() {
+    let (screen, _) =
+        Run::over(THE_DESCRIBED_SUBTREE).after([walked(), typed("g"), pressed([KeyCode::Enter])]);
+    assert!(
+        says(&screen, "Workspace · arkham"),
+        "Enter on the workspace did not open its details: {screen:#?}"
+    );
+    assert!(
+        says(&screen, "Beads:"),
+        "workspace details omitted its collected counts: {screen:#?}"
+    );
+}
+
+#[test]
+fn double_click_opens_workspace_details() {
+    let run = Run::over(THE_DESCRIBED_SUBTREE);
+    let (forest, _) = run.after([walked(), typed("g")]);
+    assert!(
+        forest[0].contains("arkham"),
+        "workspace is on the first row: {forest:#?}"
+    );
+    let row = 0;
+    let (details, _) = run.after([
+        walked(),
+        typed("g"),
+        vec![Event::Clicked(row), Event::Clicked(row)],
+    ]);
+    assert!(
+        says(&details, "Workspace · arkham"),
+        "double-click on the workspace did not open its details: {details:#?}"
     );
 }
 

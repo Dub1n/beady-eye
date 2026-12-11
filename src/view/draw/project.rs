@@ -38,10 +38,13 @@ pub(super) fn project_line(
     how_fresh: Option<Freshness>,
     now: DateTime<Utc>,
 ) -> Fitted {
-    let identity = vec![
+    let mut identity = vec![
         Span::raw(prefix.to_string()),
         Span::raw(project.project.clone()),
     ];
+    if project.failure.is_some() {
+        identity.push(Span::styled(" · error", palette::ATTENTION));
+    }
 
     Fitted::new(
         identity,

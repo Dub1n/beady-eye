@@ -770,6 +770,8 @@ fn answered(
                 | Action::CycleSpineForest
                 | Action::ToggleFilter
                 | Action::ToggleFixtures
+                | Action::HideRow
+                | Action::RevealHidden
                 | Action::ToggleDependencies
                 | Action::RootSelected
                 | Action::RootUp

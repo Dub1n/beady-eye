@@ -7,29 +7,37 @@ use crate::view::fitted::{Fitted, GAP};
 use crate::view::lines::{Group, GroupKind, Item};
 use crate::view::palette;
 use crate::view::phrase;
-use crate::view::row::WARNING;
 
 use super::{pane_marker, sentence};
 
 /// The line a group is drawn as. The hidden trees are roots nothing went
-/// wrong in — a key put them there and a key takes them back out — so that
-/// group is the one drawn without a warning.
-pub(super) fn group_line(prefix: &str, group: &Group) -> Fitted {
-    let (said, hidden) = match group.kind {
-        GroupKind::FailedProjects => (phrase::failed_projects(group.count), false),
-        GroupKind::Conflicts => (phrase::conflicts(group.count), false),
-        GroupKind::HiddenTrees => (phrase::hidden_trees(group.count, group.with_findings), true),
-        GroupKind::Unattributed => (phrase::unattributed(group.count), false),
-        GroupKind::Unconfigured => (phrase::unconfigured(group.count), false),
+/// wrong in — a key put them there and a key takes them back out.
+pub(super) fn group_line(prefix: &str, group: &Group, fold: Option<bool>, ascii: bool) -> Fitted {
+    let said = match group.kind {
+        GroupKind::FailedProjects => phrase::failed_projects(group.count),
+        GroupKind::Conflicts => phrase::conflicts(group.count),
+        GroupKind::HiddenTrees => {
+            let said = phrase::hidden_trees(group.count, group.with_findings);
+            return Fitted::new(
+                vec![Span::raw(format!("{prefix}{} {said}", group.count))],
+                Vec::new(),
+                Vec::new(),
+            );
+        }
+        GroupKind::Unattributed => phrase::unattributed(group.count),
+        GroupKind::Unconfigured => phrase::unconfigured(group.count),
     };
-
-    let (said, style) = if hidden {
-        (said, palette::PLAIN)
-    } else {
-        (format!("{WARNING} {said}"), palette::ATTENTION)
-    };
+    let style = palette::ATTENTION;
+    let arrow = fold.map_or(" ", |open| crate::view::lines::marker_with(open, ascii));
     Fitted::new(
-        vec![Span::raw(prefix.to_string()), Span::styled(said, style)],
+        vec![
+            Span::raw(prefix.to_string()),
+            Span::raw("("),
+            Span::styled(group.count.to_string(), style),
+            Span::raw(")"),
+            Span::raw(arrow),
+            Span::styled(said, style),
+        ],
         Vec::new(),
         Vec::new(),
     )
@@ -165,12 +173,12 @@ mod tests {
         };
 
         assert_eq!(
-            Painted::of(group_line(SHUT, &quiet), 64, 1).rows(),
-            vec!["▸ 4 trees with no live agent                                    "]
+            Painted::of(group_line(SHUT, &quiet, Some(false), false), 64, 1).rows()[0].trim_end(),
+            "▸ 4 trees with no live agent"
         );
         assert_eq!(
-            Painted::of(group_line(SHUT, &broken), 64, 1).rows(),
-            vec!["▸ 4 trees with no live agent · 2 with findings                  "]
+            Painted::of(group_line(SHUT, &broken, Some(false), false), 64, 1).rows()[0].trim_end(),
+            "▸ 4 trees with no live agent · 2 with findings"
         );
     }
 
@@ -191,22 +199,21 @@ mod tests {
     /// that holds whole roots is not: the reader asked the filter for those
     /// roots to be out of the way.
     #[test]
-    fn only_a_group_holding_roots_the_reader_put_away_is_drawn_without_a_warning() {
-        for kind in every_kind() {
+    fn a_group_count_matches_the_title_colour_while_brackets_stay_neutral() {
+        for kind in every_kind().filter(|kind| *kind != GroupKind::HiddenTrees) {
             let group = Group {
                 kind,
                 project: None,
                 count: 2,
                 with_findings: 0,
             };
-            let drawn = Painted::of(group_line(SHUT, &group), 80, 1).rows();
-            let marked = drawn[0].contains(WARNING);
-
-            assert_eq!(
-                marked,
-                kind != GroupKind::HiddenTrees,
-                "{kind:?}: {drawn:?}"
-            );
+            let runs = Painted::of(group_line("", &group, Some(false), false), 80, 1).row(0);
+            assert_eq!(runs[0].said, "(");
+            assert_eq!(runs[0].style.fg, Some(Color::Reset));
+            assert_eq!(runs[1].said, "2");
+            assert_eq!(runs[1].style.fg, palette::ATTENTION.fg);
+            assert_eq!(runs[2].said, ")▸ ");
+            assert_eq!(runs[2].style.fg, Some(Color::Reset));
         }
     }
 
@@ -223,7 +230,8 @@ mod tests {
         };
 
         assert_eq!(
-            Painted::of(group_line(&format!("  └─{SHUT}"), &group), 100, 1).rows()[0].trim_end(),
+            Painted::of(group_line("  └─▸ ", &group, Some(false), false), 100, 1).rows()[0]
+                .trim_end(),
             "  └─▸ 1 tree with no live agent"
         );
     }
@@ -248,21 +256,20 @@ mod tests {
     /// as the one control it is, whatever the group beside each says.
     #[test]
     fn a_groups_fold_arrow_is_drawn_in_the_terminals_own_colour() {
-        for kind in every_kind() {
+        for kind in every_kind().filter(|kind| *kind != GroupKind::HiddenTrees) {
             let group = Group {
                 kind,
                 project: None,
                 count: 2,
                 with_findings: 0,
             };
-            let painted = Painted::of(group_line(SHUT, &group), 80, 1).row(0);
-
-            assert_eq!(
-                painted[0].style.fg,
-                Some(Color::Reset),
+            let painted = Painted::of(group_line("", &group, Some(false), false), 80, 1).row(0);
+            assert!(
+                painted
+                    .iter()
+                    .any(|run| run.said.contains(")▸ ") && run.style.fg == Some(Color::Reset)),
                 "{kind:?}: {painted:?}"
             );
-            assert!(painted[0].said.starts_with(SHUT), "{kind:?}: {painted:?}");
         }
     }
 

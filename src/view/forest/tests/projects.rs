@@ -355,8 +355,7 @@ fn a_projects_line_counts_the_trees_the_filter_holds_back() {
 
 /// A project whose tracker could not be read at all can still have panes
 /// working in its paths, and they are the project's: its line is drawn
-/// for them, and the failure stays where it is reported, in the group
-/// below the trees.
+/// for them, and their failure is carried by that header, not duplicated.
 #[test]
 fn a_failed_projects_loose_panes_hang_under_its_own_line() {
     let forest = flatten(gather(
@@ -374,14 +373,15 @@ fn a_failed_projects_loose_panes_hang_under_its_own_line() {
         .unwrap_or_else(|| panic!("ferry has a line: {drawn:#?}"));
 
     assert_eq!(
-        drawn[ferry..ferry + 4],
+        drawn[ferry..ferry + 3],
         [
             "▾ ferry",
             "  └── [Unattributed ferry] 1",
             "      └── - Loose(LoosePane { pane: PaneKey { session: \"default\", id: \"w:p9\" }, project: \"ferry\", cwd: \"/srv/work/ferry\", pane_status: Blocked, display_agent: None, title: None, claim_refused: false })",
-            "▸ [FailedProjects] 1",
         ]
     );
+    assert!(header_of(&forest, "ferry").failure.is_some());
+    assert!(!drawn.iter().any(|line| line.contains("[FailedProjects]")));
 }
 
 /// A forest of projects drawn only for the panes working in their paths

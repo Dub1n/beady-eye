@@ -614,14 +614,14 @@ pub fn section(section: &Section, count: usize) -> String {
 /// Projects whose tracker could not be read at all, so they have no root to
 /// hang anything on.
 pub fn failed_projects(count: usize) -> String {
-    let reads = if count == 1 { "read" } else { "reads" };
-    format!("{count} failed tracker {reads}")
+    let project = if count == 1 { "project" } else { "projects" };
+    format!("{project} could not be read")
 }
 
 /// Beads and panes that name each other in ways that cannot all be true.
 pub fn conflicts(count: usize) -> String {
     let claim = if count == 1 { "claim" } else { "claims" };
-    format!("{count} conflicting {claim}")
+    format!("conflicting {claim}")
 }
 
 /// Trees the live-agent filter is holding back, and how many of those carry
@@ -632,7 +632,7 @@ pub fn conflicts(count: usize) -> String {
 /// asked for that — but the group admits they exist.
 pub fn hidden_trees(count: usize, with_findings: usize) -> String {
     let tree = if count == 1 { "tree" } else { "trees" };
-    let hidden = format!("{count} {tree} with no live agent");
+    let hidden = format!("{tree} with no live agent");
     if with_findings == 0 {
         return hidden;
     }
@@ -721,7 +721,7 @@ pub fn claim_refused() -> &'static str {
 /// Live panes that resolved to no bead.
 pub fn unattributed(count: usize) -> String {
     let pane = if count == 1 { "pane" } else { "panes" };
-    format!("{count} unclaimed {pane}")
+    format!("unclaimed {pane}")
 }
 
 /// Live panes working somewhere `bdi` was never told about. The finding is
@@ -729,9 +729,9 @@ pub fn unattributed(count: usize) -> String {
 /// each directory below it is the one a `[[projects]]` entry would name.
 pub fn unconfigured(count: usize) -> String {
     if count == 1 {
-        return "1 pane working outside every configured project".to_string();
+        return "pane working outside every configured project".to_string();
     }
-    format!("{count} panes working outside every configured project")
+    "panes working outside every configured project".to_string()
 }
 
 /// Beads naming something they depend on that this tree does not hold. One

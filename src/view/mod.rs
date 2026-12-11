@@ -100,6 +100,10 @@ pub enum Action {
     ToggleCompleted,
     /// Show or hide records tagged as disposable fixtures.
     ToggleFixtures,
+    /// Toggle whether the selected row is hidden.
+    HideRow,
+    /// Reveal manually hidden rows without changing their hidden state.
+    RevealHidden,
     /// Toggle ownership hierarchy and the complete dependency graph.
     ToggleDependencies,
     /// Make the selected bead the root, including inside an existing scope.

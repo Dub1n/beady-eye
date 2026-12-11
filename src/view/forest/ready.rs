@@ -48,9 +48,9 @@ pub(super) fn lay_out(
     rooted: &[Rooted],
     unblocking: &BTreeSet<BeadKey>,
     layout: &row::Layout,
-    filter: (&str, bool),
+    filter: (&str, bool, Option<&str>),
 ) -> Drawn {
-    let (query, show_excluded) = filter;
+    let (query, show_excluded, workspace) = filter;
     let (covered, unread) = covered(snapshot, rooted);
     let mut reached = each_once(&covered);
     reached.retain(|_, (bead, ..)| {
@@ -74,7 +74,9 @@ pub(super) fn lay_out(
     let mut lines: Vec<Node> = snapshot
         .projects
         .iter()
-        .filter(|project| project_drawn(snapshot, project, rooted))
+        .filter(|project| {
+            workspace == Some(project.as_str()) || project_drawn(snapshot, project, rooted)
+        })
         .map(|project| {
             drawn(Line {
                 prefix: String::new(),
@@ -83,6 +85,7 @@ pub(super) fn lay_out(
                 place: None,
                 content: Content::Project(ProjectLine {
                     every_root_read: snapshot.every_root_read(project),
+                    failure: super::layout::project_failure(snapshot, project),
                     counts: facts.project(project),
                     project: project.clone(),
                 }),
@@ -124,7 +127,15 @@ pub(super) fn lay_out(
         .values()
         .filter(|(bead, tree, _)| tree.cycles.contains(&bead.id))
         .count();
-    let failed = snapshot.failed_projects.len();
+    let failed = snapshot
+        .failed_projects
+        .iter()
+        .filter(|failure| {
+            workspace.is_none()
+                && (!snapshot.projects.contains(&failure.project)
+                    || !project_drawn(snapshot, &failure.project, rooted))
+        })
+        .count();
     for (count, note) in [
         (to_check, Note::ToCheck(to_check)),
         (orphaned, Note::OrphanedDependencies(orphaned)),

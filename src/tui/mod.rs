@@ -105,6 +105,7 @@ use wire::wire;
 #[allow(clippy::too_many_arguments)]
 pub fn run(
     cfg: &Config,
+    starting_project: Option<String>,
     filter: Filter,
     ready_list: bool,
     arms: Arming,
@@ -158,6 +159,7 @@ pub fn run(
     outstanding.ask(Wanted::Everything, started);
 
     let mut screen = Screen::showing(awaiting, panes, at_startup, Drawing::to(cfg), started)?;
+    screen.focus_project(starting_project);
     screen.focus_when_drawn(cfg.roots.named_beads());
     if ready_list {
         screen.list_ready();

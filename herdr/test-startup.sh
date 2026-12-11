@@ -192,11 +192,12 @@ if sh "$setup" private-socket "$tmp/other/changes.sock"; then
 fi
 [ "$(cat "$HERDR_PLUGIN_CONFIG_DIR/changes-socket")" = "$socket" ]
 output="$(HOME="$tmp/home" "$tmp/linked-bin/bdi")"
+printf '%s\n' "$output" | grep -Fx 'arg=<--start-in-project>' >/dev/null
 printf '%s\n' "$output" | grep -Fx 'arg=<--socket>' >/dev/null
 printf '%s\n' "$output" | grep -Fx "arg=<$socket>" >/dev/null
 output="$(HOME="$tmp/home" "$tmp/linked-bin/bdi" --version)"
 printf '%s\n' "$output" | grep -Fx 'arg=<--version>' >/dev/null
-if printf '%s\n' "$output" | grep -Fx 'arg=<--socket>' >/dev/null; then
+if printf '%s\n' "$output" | grep -Ex 'arg=<--(socket|start-in-project)>' >/dev/null; then
   echo 'the installed wrapper changed an explicit command line' >&2
   exit 1
 fi
