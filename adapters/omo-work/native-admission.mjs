@@ -17,8 +17,8 @@ const prompt = members => members.map(({ id, attempt }) => workMarker(id, attemp
   "change configuration, access another project, or accept/close work. " +
   "Stop when the dummy results are ready. Completion is not acceptance.";
 
-function isNativeLinux() {
-  return process.platform === "linux" && !/microsoft|wsl/i.test(`${release()} ${version()}`);
+function isWsl() {
+  return process.platform === "linux" && /microsoft|wsl/i.test(`${release()} ${version()}`);
 }
 
 function qualifyGuardedTask(pi, ctx) {
@@ -33,17 +33,21 @@ function qualifyGuardedTask(pi, ctx) {
     fail("native-schema-unavailable", "An active native task tool with the reviewed single-task foreground schema is required.");
 }
 
-// The scheduler retains its existing platform gate. Passing this function by
-// itself does not provide isolation or prove that a stopped owner has exited.
-export function qualifyNativeAdmission(pi, ctx) {
-  if (!isNativeLinux())
-    fail("native-guard-unavailable", "The native scheduler execution boundary is unavailable on WSL or non-Linux hosts. No task was launched.");
+// Passing this function does not provide isolation or prove that a stopped
+// owner has exited. WSL remains eligible for the ordinary guarded Task route.
+export function qualifyNativeAdmission(pi, ctx, decision) {
+  if (process.platform !== "linux")
+    fail("native-guard-unavailable", "The native scheduler execution boundary is unavailable on non-Linux hosts. No task was launched.");
+  if (isWsl() && decision?.evidenceProtection?.mode === "isolation")
+    fail("native-guard-unavailable", "The native scheduler refuses WSL when evidence protection requires isolation. No task was launched.");
   qualifyGuardedTask(pi, ctx);
 }
 
 function qualifyGuardedBridge(pi, ctx) {
   qualifyGuardedTask(pi, ctx);
-  if (!isNativeLinux())
+  // WSL has a verified host-backed Task route. This is only Beads
+  // admission, not the scheduler's execution boundary.
+  if (process.platform !== "linux")
     fail("native-route-unverified", "The guarded bridge needs successful qualification on this host route. No task was launched.");
 }
 
@@ -179,7 +183,7 @@ export async function nativeAdmission(pi, session, ctx, callId, operation, reque
     fail("input", "Supply a native subagent type and a 1000..60000 ms foreground budget.");
   if (mode === "isolated")
     fail("native-guard-unavailable", "No qualified isolated child executor is installed for this bridge. Ordinary Task dispatch does not supply isolation. No task was launched.");
-  (qualify ?? (assignment ? qualifyNativeAdmission : qualifyGuardedBridge))(pi, ctx);
+  (qualify ?? (assignment ? qualifyNativeAdmission : qualifyGuardedBridge))(pi, ctx, scope.decision);
   signal?.throwIfAborted();
   await session.verify(scope, ctx);
   const lock = join(scope.decision.project, ".beads", "bdi-scheduler-lock.json");

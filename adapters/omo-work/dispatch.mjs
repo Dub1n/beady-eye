@@ -160,6 +160,18 @@ export function registerDispatch(pi, session) {
       await session.verify(scope, ctx);
       append("dispatch-result", { toolCallId, attempts: reservations,
         isError: Boolean(isError), failures });
+      if (!isError && !failures.length) {
+        const items = results.map(result => ({ task_id: result?.task_id, status: result?.status }));
+        // This is a wakeup, not an admission: consumers rejoin the guard journal
+        // to the exact native task record before publishing observed attribution.
+        try {
+          pi.events?.emit("bdi:guarded-native-receipt", {
+            parent: scope.state.actor, toolCallId, details: { items },
+          });
+        } catch (error) {
+          if (!(error instanceof Error)) throw error;
+        }
+      }
     } catch (error) {
       failures.push(failureText(error));
     } finally {

@@ -129,8 +129,11 @@ export function registerSession(pi) {
       const { state, decision } = scope;
       return createWorkTracker({ cwd: decision.project, actor: state.actor,
         env: decision.binding.env, readBinding: decision.binding,
+        lifecycleArchivePath: decision.lifecycleArchivePath,
+        watcherHint: decision.watcherHint,
         allowWslEvidenceChecks: decision.allowWslEvidenceChecks === true,
         ...(decision.trustedFixtures && { trustedFixtures: decision.trustedFixtures }),
+        evidenceProtection: decision.evidenceProtection,
         beforeCall: () => verify(scope, ctx) });
     },
   };

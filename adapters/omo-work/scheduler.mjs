@@ -144,7 +144,7 @@ export function registerScheduler(pi, Type, session, {
   registered.add(pi);
   pi.registerTool({
     name: "bdi_scheduler", label: "BDI bounded scheduler",
-    description: "Opt-in invented dummy scheduler using bdi coord plan, beads_work and guarded native admission. activate {root:'PROJECT:FULL_ID',subagent_type,capacity?:1..4,grouping?:'related'|'single',maxGroup?:1..4,maxAssignments?:1..32,maxRounds?:1..32,budgetMs?:1000..60000,resources?:{id:[name]},check?:{command,args,budgetMs},singleAuthority?:boolean}. Authoritative mode requires a qualified complete native inventory provider; caller JSON cannot supply one. status {} reads durable decisions. stop {} requests cancellation; never releases resources without qualified stopped-owner proof. No automatic acceptance or admission replay. WSL is unsupported.",
+    description: "Opt-in invented dummy scheduler using bdi coord plan, beads_work and guarded native admission. activate {root:'PROJECT:FULL_ID',subagent_type,capacity?:1..4,grouping?:'related'|'single',maxGroup?:1..4,maxAssignments?:1..32,maxRounds?:1..32,budgetMs?:1000..60000,resources?:{id:[name]},check?:{command,args,budgetMs},singleAuthority?:boolean}. Authoritative mode requires a qualified complete native inventory provider; caller JSON cannot supply one. status {} reads durable decisions. stop {} requests cancellation; never releases resources without qualified stopped-owner proof. No automatic acceptance or admission replay. Linux including WSL uses guarded Task, not isolation; WSL refuses before launch when trusted evidenceProtection.mode is isolation.",
     parameters: Type.Object({ operation: Type.Union(["activate", "status", "stop"].map(value => Type.Literal(value))),
       input: Type.String({ maxLength: 32000 }) }),
     async execute(callId, { operation, input }, signal, _update, ctx) {
@@ -173,7 +173,7 @@ export function registerScheduler(pi, Type, session, {
         return output(summary(value));
       }
       if (active.has(project)) fail("An activation is still running; status/stop remain available.");
-      if (config) qualify(pi, ctx); // Fail before scheduler intent or writer preparation.
+      if (config) qualify(pi, ctx, scope.decision); // Fail before scheduler intent or writer preparation.
       await writeJournal(lock, { project, coordinator: scope.state.actor, callId }, true);
       const controller = new AbortController();
       const boundedSignal = signal ? AbortSignal.any([signal, controller.signal]) : controller.signal;
