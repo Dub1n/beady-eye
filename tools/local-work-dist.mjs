@@ -14,6 +14,7 @@ const fixed = [
   "benches/keystroke_survey.rs", "herdr/build.sh", "herdr/viewer.sh", "tools/local-work-dist.mjs",
   "tools/test-evidence-seal.mjs", "tools/test-evidence-seal.ps1",
   "tools/qualify-omo-process.py", "tools/qualify-dedicated-tracker.mjs", "tools/audit-replay.mjs",
+  "tools/android_source_profile.py",
   "docs/coordination-trial.md",
   ...["_work_sweep_capture_support.py", "_work_sweep_reader.py", "observe-work-pane.py",
     "observe_work_pane.py", "observe_work_pane_capture.py", "observe_work_pane_projection.py",
