@@ -28,6 +28,7 @@ export function registerWorkTool(pi, Type, session) {
       "The view constrains descendants. Stopped-owner confirmation and serialized resources remain required. Contract edits and preparation use unique CAS reservations and reread protected metadata.",
       "cancel-expansion permits open/unassigned/no-attempt or hooked delegate work with no dispatch, check or receipt. Normal guarded closure creates no accepted proof. All Beads blockers and children must be closed.",
       "Cancel before reopening the first case. No forced closure or dependency removal. Supply assignee:null for open cancellation.",
+      "With ordinaryRetirementVersion:1, recover supports operation:'cancel-ordinary' or 'supersede' (optional replacement:local full ID). Retire ordinary unassigned work or an exact stopped attempt owned by its coordinator. Checked, accepted, fixture and governed work are excluded. Both use guarded Beads closure without acceptance; supersession has distinct metadata.",
       `Measurement is capped at ${WORK_INTERFACE.measurementMaxMs / 1000}s and functional checks at ${WORK_INTERFACE.functionalMaxMs / 1000}s.`,
       "fixture is {stage:'first-case',visual:boolean} or {stage:'expansion',firstCase:id}. First-case acceptance requires executed evidence and coordinator review. Expansion requires accepted first-case proof.",
       "Does not start or retry the database or dispatch work.",

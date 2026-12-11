@@ -2446,3 +2446,55 @@ test("partial refresh resumes safely and fixture cleanup removes only its own ar
     await pending;
   }
 });
+
+test("ordinary retirement preserves a stopped attempt and never supplies prerequisite proof", async t => {
+  const f = await fixture(t);
+  const replacement = await f.create();
+  const superseded = await f.create();
+  const dependent = await f.create([superseded]);
+  const prepared = await f.tracker.prepare(superseded, { mode: "direct" });
+  const previous = await f.tracker.issue(superseded);
+  const input = { id: superseded, operation: "supersede", replacement, status: "in_progress",
+    assignee: previous.assignee, confirmedStopped: true, reason: "Replaced by newer work." };
+  await assert.rejects(runWorkCommand(f.tracker, "recover", { ...input, assignee: "wrong-owner" }),
+    { code: "recovery" });
+  const retired = await runWorkCommand(f.tracker, "recover", input);
+  assert.equal(retired.status, "closed");
+  assert.equal(retired.superseded.replacement, replacement);
+  assert.equal(retired.superseded.attempt, prepared.attempt);
+  assert.equal(retired.cancelled, undefined);
+  assert.equal((await f.tracker.issue(superseded)).metadata.qrclipWork.accepted, undefined);
+  assert.equal(retired.notes.find(n => n.kind === "recovery").previousAttempt.id, prepared.attempt);
+  await assert.rejects(f.tracker.prepare(dependent, { mode: "direct" }), { code: "blocked" });
+  const cancelled = await runWorkCommand(f.tracker, "recover", {
+    id: replacement, operation: "cancel-ordinary", status: "open", assignee: null,
+    confirmedStopped: true, reason: "No longer needed.",
+  });
+  assert.equal(cancelled.status, "closed");
+  assert.equal(cancelled.cancelled.attempt, null);
+  assert.equal(cancelled.superseded, undefined);
+});
+
+test("ordinary retirement refuses live dependencies, children, and existing checked proof", async t => {
+  const f = await fixture(t);
+  const blocker = await f.create();
+  const waiting = await f.create([blocker]);
+  const parent = await f.create();
+  await f.create([], { parent });
+  const retire = (id, status = "open", assignee = null) =>
+    runWorkCommand(f.tracker, "recover", { id, operation: "cancel-ordinary", status, assignee,
+      confirmedStopped: true, reason: "Do not cancel protected work." });
+  for (const [id, related] of [[waiting, blocker], [parent, null]]) {
+    await assert.rejects(retire(id), error => error.code === "recovery" &&
+      error.message.includes(related || "children"));
+    assert.equal((await f.tracker.issue(id)).status, "open");
+  }
+  const checked = await f.create();
+  const { attempt } = await f.tracker.prepare(checked, { mode: "direct" });
+  const proof = await f.tracker.check(checked, attempt, { command: process.execPath, args: ["-e", ""] });
+  assert.equal(proof.passed, true);
+  await assert.rejects(retire(checked, "in_progress", `omo:${attempt}`), { code: "recovery" });
+  const row = await f.tracker.issue(checked);
+  assert.equal(row.status, "in_progress");
+  assert.deepEqual(row.metadata.qrclipWork.checked.receipt, proof.receipt);
+});

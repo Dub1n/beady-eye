@@ -15,7 +15,7 @@ const hash = bytes => createHash("sha256").update(bytes).digest("hex");
 const ignored = new Set([".git", ".beads", "node_modules"]);
 export const WORK_INTERFACE = Object.freeze({
   noteKinds: Object.freeze(["finding", "question", "decision", "constraint"]),
-  recoveryOperations: Object.freeze(["refresh-first-case", "cancel-expansion"]),
+  recoveryOperations: Object.freeze(["refresh-first-case", "cancel-expansion", "cancel-ordinary", "supersede"]),
   recoveryContractVersion: 3,
   reviewMaxCharacters: 4000,
   measurementMaxMs: 120000,
@@ -574,7 +574,7 @@ export function createWorkTracker({ cwd, actor, binary = "bd", beforeCall, env,
       dispatch: value.metadata?.qrclipDispatch?.attemptId === work.attempt?.id
         ? receiptPacket(value.metadata.qrclipDispatch) : undefined,
       dependencies: (value.dependencies || []).map(d => ({ id: d.id, status: d.status, type: d.dependency_type })),
-      labels: value.labels || [], fixture: work.fixture, cancelled: work.cancelled,
+      labels: value.labels || [], fixture: work.fixture, cancelled: work.cancelled, superseded: work.superseded,
       notes, omittedNotes: Math.max(0, comments.length - notes.length),
       history: { readByteLimit: WORK_HISTORY_LIMITS.readByteLimit, retainedNotes: comments.length,
         packetNoteLimit: WORK_HISTORY_LIMITS.packetNoteLimit },
@@ -583,7 +583,7 @@ export function createWorkTracker({ cwd, actor, binary = "bd", beforeCall, env,
   return {
     issue, packet,
     limits: () => ({ ...WORK_HISTORY_LIMITS, fixtureGateVersion: 1,
-      recoveryContractVersion: WORK_INTERFACE.recoveryContractVersion, deadlineContractVersion: 1,
+      recoveryContractVersion: WORK_INTERFACE.recoveryContractVersion, ordinaryRetirementVersion: 1, deadlineContractVersion: 1,
       wslFixtureExceptionVersion: 1, retainedEvidenceCheckVersion: 1,
       trustedFixtureCheckVersion: 1, evidenceSealVersion: 1, externalEvidenceArchiveVersion: 1 }),
     async create({ title, objective, paths = [], blockedBy = [], acceptance = "",
@@ -680,23 +680,31 @@ export function createWorkTracker({ cwd, actor, binary = "bd", beforeCall, env,
       }
       return packet(id);
     },
-    async recover(id, { assignee, status, reason, confirmedStopped, operation }) {
+    async recover(id, { assignee, status, reason, confirmedStopped, operation, replacement }) {
       const value = await issue(id);
       const work = workData(value);
+      if (work.cancelled || work.superseded)
+        throw new WorkError("recovery", "Retired work cannot be recovered or retired again.");
       // null is the explicit caller observation for an unassigned cancellation.
       // Beads omits assignee in show output and accepts "" in its CAS flag.
-      const observedUnassigned = operation === "cancel-expansion" && assignee === null;
+      const ordinaryRetirement = operation === "cancel-ordinary" || operation === "supersede";
+      const terminal = ordinaryRetirement || operation === "cancel-expansion";
+      const observedUnassigned = terminal && assignee === null;
+      if (replacement !== undefined && (operation !== "supersede" ||
+          typeof replacement !== "string" || !/^[a-zA-Z0-9.-]{1,160}$/.test(replacement) || replacement === id))
+        throw new WorkError("recovery", "Only supersession can name a distinct local replacement issue.");
       const ownerMatches = observedUnassigned
         ? value.assignee == null || value.assignee === "" : value.assignee === assignee;
       const guardedAssignee = observedUnassigned ? "" : assignee;
       if (confirmedStopped !== true || typeof reason !== "string" || !reason.trim() || reason.length > 2000 ||
           !ownerMatches || value.status !== status ||
-          (operation === undefined && status === "closed") ||
+          ((terminal || operation === undefined) && status === "closed") ||
           (operation !== undefined && !WORK_INTERFACE.recoveryOperations.includes(operation)))
         throw new WorkError("recovery", "Confirm the old owner stopped and supply its observed assignee/status and reason.");
       if (operation === undefined && (work.refresh || work.accepted))
         throw new WorkError("recovery", "Generic recovery cannot discard accepted proof or an interrupted refresh; inspect and explicitly resume refresh-first-case when applicable.");
-      const prior = JSON.stringify({ work, dispatch: value.metadata?.qrclipDispatch || null });
+      const prior = JSON.stringify({ work, dispatch: value.metadata?.qrclipDispatch || null,
+        admission: value.metadata?.qrclipAdmission || null });
       const validate = async current => {
         const currentWork = workData(current);
         switch (operation) {
@@ -723,12 +731,31 @@ export function createWorkTracker({ cwd, actor, binary = "bd", beforeCall, env,
               throw new WorkError("recovery", "Refresh requires a stale-source closed first case or its explicitly stopped in-flight marker, with intact original accepted evidence.");
             return;
           }
+          case "cancel-ordinary":
+          case "supersede":
           case "cancel-expansion": {
             const unprepared = status === "open" && observedUnassigned &&
               !Object.hasOwn(currentWork, "attempt");
             const prepared = status === "hooked" && currentWork.attempt?.mode === "delegate" &&
               currentWork.attempt.id && assignee === actorFor(currentWork.attempt.id);
-            if ((!unprepared && !prepared) || currentWork.fixture?.stage !== "expansion" ||
+            if (ordinaryRetirement) {
+              const stopped = ["in_progress", "blocked"].includes(status) &&
+                currentWork.attempt?.id && assignee === actorFor(currentWork.attempt.id) &&
+                currentWork.attempt.coordinator === actor;
+              if ((!unprepared && !prepared && !stopped) || current.issue_type === "gate" ||
+                  currentWork.fixture || currentWork.attempt?.governedScope ||
+                  (prepared && currentWork.attempt.coordinator !== actor) ||
+                  currentWork.checked || currentWork.accepted || currentWork.refresh ||
+                  currentWork.revalidations?.length || currentWork.cancelled || currentWork.superseded ||
+                  (!stopped && (current.metadata?.qrclipDispatch || current.metadata?.qrclipAdmission)))
+                throw new WorkError("recovery", "Ordinary retirement requires unassigned work or its stopped coordinating owner, without checked or accepted proof, fixture or governed state.");
+              if (replacement !== undefined) {
+                const next = await issue(replacement);
+                if (next.id !== replacement || next.status === "tombstone" || next.metadata?.qrclipWork?.superseded ||
+                    next.metadata?.qrclipWork?.cancelled)
+                  throw new WorkError("recovery", "Replacement work cannot itself be retired.");
+              }
+            } else if ((!unprepared && !prepared) || currentWork.fixture?.stage !== "expansion" ||
                 typeof currentWork.fixture.firstCase !== "string" ||
                 Object.keys(currentWork.fixture).some(key => !["stage", "firstCase"].includes(key)) ||
                 Object.hasOwn(currentWork, "checked") || Object.hasOwn(currentWork, "accepted") ||
@@ -765,8 +792,10 @@ export function createWorkTracker({ cwd, actor, binary = "bd", beforeCall, env,
       try {
       const protectedValue = await issue(id);
       if (protectedValue.assignee !== recovering || protectedValue.status !== "blocked" ||
-          !isDeepStrictEqual({ work: workData(protectedValue), dispatch: protectedValue.metadata?.qrclipDispatch || null },
-            { work: activeWork, dispatch: value.metadata?.qrclipDispatch || null }))
+          !isDeepStrictEqual({ work: workData(protectedValue), dispatch: protectedValue.metadata?.qrclipDispatch || null,
+            admission: protectedValue.metadata?.qrclipAdmission || null },
+          { work: activeWork, dispatch: value.metadata?.qrclipDispatch || null,
+            admission: value.metadata?.qrclipAdmission || null }))
         throw new WorkError("recovery", "Recovery proof changed before reservation; inspect the exclusive recovery owner.");
       activeWork = workData(protectedValue);
       await validate(protectedValue);
@@ -853,22 +882,32 @@ export function createWorkTracker({ cwd, actor, binary = "bd", beforeCall, env,
       }
       if (!recorded) await bd(["comments", "add", id, JSON.stringify({ kind: "recovery", reason,
         operation: operation || "recover", transitionOwner: recovering,
+        ...(replacement !== undefined && { replacement }),
         ...(operation === "refresh-first-case" ? { refreshId: activeWork.refresh.id } : {}),
         ...(preservedArtifacts ? { preservedArtifacts } : {}),
         previous: work, previousDispatch: value.metadata?.qrclipDispatch || null,
+        previousAdmission: value.metadata?.qrclipAdmission || null,
         assignee, status, session: actor, recordedAt: new Date().toISOString() })]);
       else await bd(["comments", "add", id, JSON.stringify({ kind: "recovery-resume", reason,
         refreshId: activeWork.refresh.id, transitionOwner: recovering, assignee, status,
         session: actor, recordedAt: new Date().toISOString() })]);
       if (operation === "refresh-first-case") await publishRefresh({ phase: "commented" });
-      const cancelled = operation === "cancel-expansion";
+      const disposition = operation === "supersede" ? "superseded" : "cancelled";
       const retainedArtifacts = [...new Set([
         ...(work.retiredArtifacts || []),
         ...(operation === "refresh-first-case"
           ? [work.accepted.receipt.path, ...Object.keys(work.accepted.firstCase.artifacts)] : []),
       ])];
+      if (ordinaryRetirement) {
+        const latest = await issue(id);
+        if (latest.assignee !== recovering || latest.status !== "blocked" ||
+            JSON.stringify({ work: workData(latest), dispatch: latest.metadata?.qrclipDispatch || null,
+              admission: latest.metadata?.qrclipAdmission || null }) !== prior)
+          throw new WorkError("ownership", "Ordinary retirement reservation changed before closure.");
+        await validate(latest);
+      }
       await update(id, ["--if-assignee", recovering, "--if-status", "blocked",
-        "--assignee", "", "--status", cancelled ? "closed" : "open", "--metadata",
+        "--assignee", "", "--status", terminal ? "closed" : "open", "--metadata",
         JSON.stringify({ qrclipWork: { version: 1, paths: work.paths, fixture: work.fixture,
           ...(retainedArtifacts.length ? { retiredArtifacts: retainedArtifacts } : {}),
           ...((work.artifactArchives?.length || preservedArtifacts) ? {
@@ -876,13 +915,14 @@ export function createWorkTracker({ cwd, actor, binary = "bd", beforeCall, env,
               ...(preservedArtifacts ? [{ refreshId: activeWork.refresh.id,
                 receipt: work.accepted.receipt, artifacts: preservedArtifacts }] : [])],
           } : {}),
-          ...(cancelled ? { cancelled: { attempt: work.attempt?.id || null,
+          ...(terminal ? { [disposition]: { attempt: work.attempt?.id || null,
+            ...(replacement !== undefined && { replacement }),
             transitionOwner: recovering, reason, recordedAt: new Date().toISOString() } } : {}),
-        }, qrclipDispatch: null })], recovering);
+        }, qrclipDispatch: null, qrclipAdmission: null })], recovering);
       return packet(id);
       } catch (error) {
         if (!(error instanceof Error)) throw error;
-        if (operation === "cancel-expansion") {
+        if (terminal) {
           try {
             const latest = await issue(id);
             // A reopen can make normal closure fail after preflight. Restore
@@ -891,7 +931,8 @@ export function createWorkTracker({ cwd, actor, binary = "bd", beforeCall, env,
             // untouched; a lost successful-close response cannot reopen work.
             if (latest.assignee === recovering && latest.status === "blocked" &&
                 JSON.stringify({ work: workData(latest),
-                  dispatch: latest.metadata?.qrclipDispatch || null }) === prior)
+                  dispatch: latest.metadata?.qrclipDispatch || null,
+                  admission: latest.metadata?.qrclipAdmission || null }) === prior)
               await update(id, ["--if-assignee", recovering, "--if-status", "blocked",
                 "--assignee", guardedAssignee, "--status", status], recovering);
           } catch (releaseError) {
@@ -920,7 +961,7 @@ export function createWorkTracker({ cwd, actor, binary = "bd", beforeCall, env,
       if (!["delegate", "direct"].includes(mode)) throw new WorkError("mode", "Unknown work mode.");
       if (value.status !== "open" || value.assignee)
         throw new WorkError("state", "Only unassigned open work can be prepared; use explicit recovery.");
-      if (work.attempt || work.refresh || work.accepted || value.metadata?.qrclipDispatch)
+      if (work.attempt || work.refresh || work.accepted || work.cancelled || work.superseded || value.metadata?.qrclipDispatch)
         throw new WorkError("state", "Recover the prior attempt and its receipt before preparing new work.");
       const upstream = await prerequisites(value, { admission: true });
       const sources = await fingerprint(work.paths);
