@@ -17,12 +17,12 @@ archive while the checkout and tracker remain writable. See
 enabling it. Launching the viewer does not install a writer, grant permission,
 or run a check.
 
-- **It keeps the goals in view.** Each tracker's work is drawn as a tree, with
-  a goal at the root and the work it waits on beneath it. With a lot of agents
-  at work it is easy to lose sight of what they are working towards, and the
-  tree keeps it in sight, whether the work sits in one project or several. A
-  bead waiting on another project's work has that work drawn beneath it,
-  whichever tracker holds it.
+See the [documentation overview](docs/README.md) for how the components fit
+together and the [Coordinator guide](docs/COORDINATOR.md) for its current limits.
+
+- **It keeps the goals in view.** The default tree puts each bead under its
+  ownership parent. Switch to the dependency graph to see what it waits on,
+  including dependencies in other configured trackers.
 - **It shows you what the agents are doing.** Add [herdr](https://herdr.dev),
   and beside every bead an agent has claimed sits the live pane that agent is
   in. Under the trees is the tail of what the selected bead's pane is saying.
@@ -63,8 +63,8 @@ to the bead. Writing back, below, has both.
 This fork adds compact bracket markers, ID-free tree rows, focus navigation,
 Current work / Activity / History views, and optional passive OmO task correlation.
 It requires no extra agent reporting commands. See
-[the fork guide](docs/passive-activity.md) for configuration, state meanings and
-source limitations, and [the agreed design](INTENDED-CHANGES.md) for the full scope.
+[the Viewer guide](docs/VIEWER.md) for controls and state meanings and
+[the Observer guide](docs/OBSERVER.md) for source limitations.
 
 ```sh
 herdr plugin install Dub1n/beady-eye

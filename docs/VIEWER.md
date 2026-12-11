@@ -53,6 +53,15 @@ ship an active `.envrc`; the optional developer template is described in
 [Contributing](../CONTRIBUTING.md#getting-a-toolchain).
 Opening the Viewer neither installs the writer nor runs a check.
 
+### Optional Herdr startup
+
+Normal Viewer launches do not start a database. To opt in to restoration on
+server startup, use `sh herdr/configure.sh startup /absolute/project [session]`.
+This selects a Herdr session and a project-local Dolt server; embedded, proxied
+and externally managed stores do not use this route. The hook does not close
+or replace panes. `sh herdr/configure.sh private-socket` independently selects
+a private change socket for new Viewer panes without redirecting producers.
+
 ### Fork settings
 
 ```toml
