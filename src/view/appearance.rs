@@ -17,6 +17,7 @@ pub fn marker(status: &Status, activity: Option<&Activity>, superseded: bool) ->
         Status::Blocked => "[?]",
         Status::Closed if superseded => "[U]",
         Status::Closed => "[x]",
+        Status::InProgress if activity.is_some_and(|activity| activity.acceptance_ready) => "[A]",
         Status::InProgress => match activity
             .filter(|activity| {
                 activity.fresh != Some(false) || activity.state == ActivityState::Conflict
@@ -176,6 +177,18 @@ mod tests {
             ..finished
         };
         assert_eq!(marker(&Status::InProgress, Some(&stale), false), "[~]");
+        let handed_off = Activity {
+            attempt_id: Some("invented-attempt".into()),
+            fresh: Some(true),
+            acceptance_ready: true,
+            ..stale
+        };
+        assert_eq!(marker(&Status::InProgress, Some(&handed_off), false), "[A]");
+        assert_eq!(marker(&Status::Closed, Some(&handed_off), false), "[x]");
+        assert_eq!(
+            handed_off.execution_state(),
+            crate::collect::omo::ExecutionState::Active,
+        );
     }
 
     #[test]

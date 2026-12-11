@@ -543,6 +543,16 @@ pub fn cells(
     if node
         .activity
         .as_ref()
+        .is_some_and(|activity| activity.outdated)
+    {
+        anomalies.insert(
+            0,
+            phrase::brief_notice(&crate::view::Notice::OutdatedAttribution),
+        );
+    }
+    if node
+        .activity
+        .as_ref()
         .is_some_and(|activity| activity.state == crate::collect::omo::ActivityState::Conflict)
         && !matches!(node.status, Status::InProgress)
     {
