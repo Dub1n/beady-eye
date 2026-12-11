@@ -60,6 +60,12 @@ machine restart or the maintainer's live panes.
 
 ## Fork-only integration: guarded checks and opt-in recording
 
+Ordinary check receipts can use compact JSON without changing the observation
+schema or removing evidence. Keep this with the fork's writer and distribution
+allowlist; do not extract it as an exemption from prerequisite protection.
+Retain the regression that a dependent check cannot launch without the archive
+required for its accepted prerequisite receipt.
+
 The work test proxy must retain executable mode when fixtures invoke it through
 a symlink; its source bytes and production defaults are unchanged. This repair
 depends only on the existing optional work test helper and can be extracted

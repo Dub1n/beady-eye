@@ -24,7 +24,7 @@ const fixed = [
   "docs/local-work-distribution.md", "docs/work-integration.md", "docs/evidence-seal-test.md",
   ...["package.json", "cli.mjs", "agent-work-cli.mjs", "agent-work.mjs", "governed-scope.mjs", "policy.mjs",
     "trusted-fixtures.mjs", "seal-preflight.mjs", "evidence-consumers.mjs", "evidence-seal.mjs", "evidence-seal-flags.py",
-    "harness-observation.mjs", "lifecycle-archive.mjs", "watcher-change.mjs",
+    "harness-observation.mjs", "compact-receipt.mjs", "lifecycle-archive.mjs", "watcher-change.mjs",
     "README.md"].map(file => `packages/beads-work/${file}`),
   ...["package.json", "index.mjs", "direct.mjs", "dispatch.mjs", "session.mjs", "tool.mjs", "README.md",
     "coordinator.mjs", "native-admission.mjs", "scheduler.mjs", "ownership.mjs", "dedicated-process.mjs",

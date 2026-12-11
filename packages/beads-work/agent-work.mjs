@@ -7,6 +7,7 @@ import { constants as fsConstants } from "node:fs";
 import path from "node:path";
 import { release, version } from "node:os";
 import { createRunContext } from "./harness-observation.mjs";
+import { compactReceipt } from "./compact-receipt.mjs";
 import { verifyEvidenceSeal } from "./evidence-seal.mjs";
 import { liveEvidenceProviders } from "./evidence-consumers.mjs";
 import { resolveTrustedFixture } from "./trusted-fixtures.mjs";
@@ -2092,6 +2093,10 @@ export function createWorkTracker({ cwd, actor, binary = "bd", beforeCall, env, 
         status: terminal.ok ? "complete" : "failed",
       } : undefined;
       let receiptPath = path.relative(root, path.join(context.outputDir, "manifest.json"));
+      if (terminal.publicationComplete && !work.fixture && !isolationException &&
+          !trustedAction && !evidence && !dedicatedDispatch && !allEvidence.length &&
+          !historicPaths.length)
+        await compactReceipt(path.join(root, receiptPath));
       if (isolationException || trustedAction) {
         try {
           const observation = JSON.parse(await readFile(path.join(root, receiptPath), "utf8"));

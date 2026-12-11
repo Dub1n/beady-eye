@@ -81,6 +81,9 @@ integration and acceptance and checks that the original work can resume.
 
 ### Evidence protection lifecycle
 
+- [x] Reduce ordinary check receipt size without removing observation fields,
+  changing receipt verification, or exempting accepted proof from protection.
+
 - [x] Default to independently sealed archive copies for evidence still
   required by open work; keep WSL-blocking isolation an explicit opt-in.
 - [x] Use one consumer-based protection decision for archive protection and
