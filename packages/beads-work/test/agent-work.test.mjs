@@ -3,11 +3,11 @@ import test, { after } from "node:test";
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { mkdtemp, writeFile, rm, readFile, mkdir, symlink, chmod, readdir, lstat, link } from "node:fs/promises";
+import { mkdtemp, writeFile, rm, readFile, mkdir, symlink, chmod, readdir, lstat, link, copyFile } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import { watch } from "node:fs";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import os, { release, version } from "node:os";
 import { createWorkTracker, WorkError } from "../agent-work.mjs";
 import { runWorkCommand } from "../agent-work-cli.mjs";
@@ -26,8 +26,26 @@ await exec("bd", ["init", "--non-interactive", "--skip-agents", "--prefix", "bdi
   cwd, env: { ...process.env, GIT_MASTER: "1" }, timeout: 30000,
 });
 const onWsl = process.platform === "linux" && /microsoft|wsl/i.test(`${release()} ${version()}`);
+const nativeIsolationRoute = onWsl ? "Executable isolation is unavailable on WSL"
+  : process.platform !== "linux" ? "Executable isolation requires native Linux" : false;
+const isolationOptions = { evidenceProtection: { mode: "isolation" } };
 
-async function isolatedWslStore(t) {
+async function isolationSkipReason() {
+  if (nativeIsolationRoute) return nativeIsolationRoute;
+  // Probe the host independently: a failure from the writer under test must not become a skip.
+  try {
+    await exec("bwrap", ["--unshare-user", "--unshare-pid", "--cap-drop", "ALL",
+      "--ro-bind", "/", "/", "--", process.execPath, "-e", ""], { cwd, timeout: 5000 });
+    return false;
+  } catch (error) {
+    if (!(error instanceof Error)) throw error;
+    return `Native bubblewrap qualification failed: ${error.stderr?.trim() || error.message}`;
+  }
+}
+
+const nativeIsolationSkip = await isolationSkipReason();
+
+async function isolatedWslStore(t, options = {}) {
   const directory = await mkdtemp(path.join(os.tmpdir(), "beads-wsl-disposable-"));
   t.after(() => rm(directory, { recursive: true }));
   const binary = path.join(directory, "bd-fixture");
@@ -44,7 +62,7 @@ async function isolatedWslStore(t) {
   const base = { id: "disposable", status: "in_progress", assignee: `omo:${attempt}`,
     metadata: { qrclipWork: { version: 1, paths: [], attempt: { id: attempt, name: "disposable" } } } };
   return { directory, state, original, sha256, saved, attempt, base,
-    tracker: createWorkTracker({ cwd: directory, actor: "disposable", binary }) };
+    tracker: createWorkTracker({ cwd: directory, actor: "disposable", binary, ...options }) };
 }
 
 test("fingerprint metadata ordering preserves dispatch and acceptance freshness", { timeout: 55000 }, async t => {
@@ -58,7 +76,7 @@ test("fingerprint metadata ordering preserves dispatch and acceptance freshness"
         const proxy = (await readFile(binary, "utf8"))
           .replace('if (operation === "show") {',
             'if (operation === "comments") { process.stdout.write("[]"); } else if (operation === "show") {')
-          .replace("JSON.stringify(state)", `JSON.stringify(state, (key, value) =>
+          .replaceAll("JSON.stringify(state)", `JSON.stringify(state, (key, value) =>
             ["sources", "prerequisites"].includes(key) && value && typeof value === "object"
               ? Object.fromEntries(Object.entries(value).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0))
               : value)`);
@@ -136,9 +154,9 @@ test("fingerprint metadata ordering preserves dispatch and acceptance freshness"
   }
 });
 
-test("WSL protected checks reject Windows primary and cleanup before any side effect",
+test("Opted-in WSL isolation rejects Windows primary and cleanup before any side effect",
   { skip: !onWsl, timeout: 20000 }, async t => {
-    const f = await isolatedWslStore(t);
+    const f = await isolatedWslStore(t, { evidenceProtection: { mode: "isolation" } });
     const powershell = "/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe";
     const cleanupMarker = path.join(f.directory, "cleanup-invoked.txt");
     const windowsPath = async file => (await exec("wslpath", ["-w", file], { timeout: 2000 })).stdout.trim();
@@ -212,6 +230,70 @@ test("WSL ordinary unprotected checks retain primary and cleanup execution",
     assert.equal(await readFile(marker, "utf8"), "primary cleanup");
   });
 
+test("archive and isolation use the same last-open-consumer decision on WSL",
+  { skip: !onWsl, timeout: 20_000 }, async t => {
+    for (const [mode, code] of [["archive", "evidence-archive-unavailable"],
+      ["isolation", "artifact-protection-unavailable"]]) {
+      const f = await isolatedWslStore(t, { evidenceProtection: { mode } });
+      const provider = { id: "provider", status: "closed", metadata: { qrclipWork: {
+        version: 1, paths: [], accepted: { paths: [], sources: {},
+          receipt: { path: "original.txt", sha256: f.sha256 } },
+      } } };
+      const consumer = id => ({ id, status: "open",
+        dependencies: [{ id: provider.id, dependency_type: "blocks" }] });
+      const first = consumer("first-consumer");
+      const second = consumer("second-consumer");
+      const state = { disposable: f.base, provider, [first.id]: first, [second.id]: second };
+      const marker = path.join(f.directory, "ran.txt");
+      const run = () => f.tracker.check("disposable", f.attempt, {
+        command: process.execPath,
+        args: ["-e", 'require("node:fs").writeFileSync("ran.txt", "ran")'], budgetMs: 8_000,
+      });
+      for (const closed of [[], [first]]) {
+        for (const issue of closed) issue.status = "closed";
+        await writeFile(f.state, JSON.stringify(state));
+        await assert.rejects(run(), { code });
+        await assert.rejects(readFile(marker), { code: "ENOENT" });
+      }
+      second.status = "closed";
+      await writeFile(f.state, JSON.stringify(state));
+      assert.equal((await run()).passed, true);
+      assert.equal(await readFile(marker, "utf8"), "ran");
+      assert.equal(await readFile(f.original, "utf8"), "fresh disposable original");
+    }
+  });
+
+test("an executable check uses a real administrator seal without filesystem isolation",
+  { skip: process.env.BDI_TEST_ADMIN_SEAL_ROOT ? false : "Requires the documented administrator-sealed dummy archive",
+    timeout: 20_000 }, async t => {
+    const seal = process.env.BDI_TEST_ADMIN_SEAL_ROOT;
+    assert.match(seal, /^\/var\/lib\/beady-eye-seal-test\.[A-Za-z0-9]{8}$/);
+    assert.notEqual(process.getuid(), 0);
+    const f = await isolatedWslStore(t, { evidenceProtection: {
+      mode: "archive", archiveRoot: path.join(seal, "project"), manifest: path.join(seal, "manifest.json"),
+    } });
+    const file = "evidence/receipt.txt";
+    const contents = "Invented sealed evidence only.\n";
+    const sha256 = createHash("sha256").update(contents).digest("hex");
+    await mkdir(path.join(f.directory, "evidence"));
+    await writeFile(path.join(f.directory, file), contents);
+    await writeFile(f.state, JSON.stringify({
+      disposable: { ...f.base, dependencies: [{ id: "provider", dependency_type: "blocks" }] },
+      provider: { id: "provider", status: "closed", metadata: { qrclipWork: {
+        version: 1, paths: [], accepted: { paths: [], sources: {}, receipt: { path: file, sha256 } },
+      } } },
+    }));
+    const proof = await f.tracker.check("disposable", f.attempt, {
+      command: process.execPath, args: ["-e", 'require("node:fs").writeFileSync("ran.txt", "normal user")'],
+      budgetMs: 12_000,
+    });
+    assert.equal(proof.passed, true);
+    assert.equal(proof.filesystemIsolation, false);
+    assert.equal(proof.evidenceArchive.fileCount, 1);
+    assert.equal(await readFile(path.join(f.directory, "ran.txt"), "utf8"), "normal user");
+    assert.equal(await readFile(path.join(seal, "project", file), "utf8"), contents);
+  });
+
 async function removeFixtureArchives(ids) {
   const store = path.join(cwd, ".beads", "retired-artifacts");
   let directories;
@@ -236,11 +318,11 @@ async function removeFixtureArchives(ids) {
   }
 }
 
-async function fixture(t) {
+async function fixture(t, trackerOptions = {}) {
   const directory = await mkdtemp(path.join(cwd, ".beads-work-test-"));
   const input = path.join(directory, "input.txt");
   await writeFile(input, "initial source");
-  const tracker = createWorkTracker({ cwd, actor: "contract-test" });
+  const tracker = createWorkTracker({ cwd, actor: "contract-test", ...trackerOptions });
   const ids = [];
   t.after(async () => {
     // These are only the synthetic issues created by this fixture.
@@ -256,7 +338,7 @@ async function fixture(t) {
     if (failures.length) throw new AggregateError(failures, "Disposable fixture cleanup failed");
   });
   return {
-    tracker, input,
+    tracker, trackerOptions, input,
     track(id) { ids.push(id); },
     async create(blockedBy = [], extra = {}) {
       const value = await tracker.create({
@@ -339,8 +421,10 @@ async function acceptFirstCase(f, id, attempt, evidence, { expectedPassed = true
 
 const firstCaseReview = "Observed scenario and artifacts match actual case; cleanup complete.";
 
-function observationFirstCaseCode(evidence, observationDirectory, { reportedManifest, copyManifest = false, alias } = {}) {
-  const observer = new URL("../harness-observation.mjs", import.meta.url).href;
+async function observationFirstCaseCode(evidence, observationDirectory, { reportedManifest, copyManifest = false, alias } = {}) {
+  const observerPath = path.join(path.dirname(path.dirname(evidence.reportPath)), "harness-observation.mjs");
+  await copyFile(new URL("../harness-observation.mjs", import.meta.url), observerPath);
+  const observer = pathToFileURL(observerPath).href;
   return `
     const {createRunContext} = await import(${JSON.stringify(observer)});
     const fs = await import("node:fs/promises");
@@ -363,7 +447,7 @@ function observationFirstCaseCode(evidence, observationDirectory, { reportedMani
     report.checks = [{name:"fixture-host-command",passed:true}];
     report.captures = [];
     report.workCheck = run.workCheck;
-    report.source.files["harness-observation.mjs"] =
+    report.source.files[${JSON.stringify(path.relative(cwd, observerPath))}] =
       createHash("sha256").update(await fs.readFile(new URL(${JSON.stringify(observer)}))).digest("hex");
     let manifestPath = terminal.manifestPath;
     if (${JSON.stringify(alias ?? null)}) {
@@ -810,8 +894,9 @@ test("expansion admission checks fresh source and artifacts before dispatch", as
   assert.equal((await f.tracker.issue(child)).status, "hooked");
 });
 
-test("admitted expansion tolerates planned source edits but protects evidence", async t => {
-  const f = await fixture(t);
+test("admitted expansion tolerates planned source edits but protects evidence",
+  { skip: nativeIsolationSkip }, async t => {
+  const f = await fixture(t, isolationOptions);
   const first = await f.create([], { fixture: { stage: "first-case", visual: false } });
   const attempt = await f.tracker.prepare(first, { mode: "direct" });
   const evidence = await firstCaseEvidence(f);
@@ -838,9 +923,12 @@ test("tampered artifacts keep expansion blocked after admission", async t => {
   const child = await f.create([], { fixture: { stage: "expansion", firstCase: first } });
   const prepared = await f.tracker.prepare(child, { mode: "direct" });
   await writeFile(evidence.pngPath, Buffer.from("tampered image artifact"));
+  const marker = path.join(path.dirname(f.input), "tampered-expansion-must-not-run");
   await assert.rejects(f.tracker.check(child, prepared.attempt, {
-    command: process.execPath, args: ["-e", "process.exit(0)"],
+    command: process.execPath,
+    args: ["-e", `require("node:fs").writeFileSync(${JSON.stringify(marker)}, "ran")`],
   }), { code: "blocked" });
+  await assert.rejects(readFile(marker), { code: "ENOENT" });
   assert.equal((await f.tracker.issue(child)).status, "blocked");
 });
 
@@ -928,7 +1016,9 @@ async function gatedTracker(t, f, mode, name = "") {
   const binary = path.join(directory, `${name}bd-proxy`);
   const ready = path.join(directory, `${name}accept-ready`);
   const release = path.join(directory, `${name}accept-release`);
-  await symlink(path.join(packageRoot, "test", "agent-work-test-bd.mjs"), binary);
+  await writeFile(binary,
+    await readFile(path.join(packageRoot, "test", "agent-work-test-bd.mjs")),
+    { mode: 0o700 });
   await writeFile(binary + ".json", JSON.stringify({ mode, ready, release }));
   const watcher = watch(directory);
   let timer;
@@ -941,7 +1031,8 @@ async function gatedTracker(t, f, mode, name = "") {
   }).finally(() => { clearTimeout(timer); watcher.close(); });
   // Each caller releases and joins the operation in finally before fixture cleanup.
   return {
-    tracker: createWorkTracker({ cwd, actor: "contract-test", binary }),
+    tracker: createWorkTracker({ cwd, actor: "contract-test", ...f.trackerOptions, binary,
+      lifecycleArchivePath: f.lifecycleArchivePath }),
     reached, ready, release: () => writeFile(release, "release"),
   };
 }
@@ -950,15 +1041,17 @@ test("lost check-release response cannot clear a newer check owner", async t => 
   const f = await fixture(t);
   const id = await f.create();
   const prepared = await f.tracker.prepare(id, { mode: "direct" });
-  const firstGate = await gatedTracker(t, f, "committed-release", "first-");
-  const nextGate = await gatedTracker(t, f, "checked-update", "next-");
+  const firstGate = await gatedTracker(t, { ...f,
+    lifecycleArchivePath: path.join(path.dirname(f.input), "lifecycle.jsonl"),
+  }, "committed-release", "first-");
   const first = firstGate.tracker.check(id, prepared.attempt,
     { command: process.execPath, args: ["-e", ""] }).then(value => ({ value }), error => ({ error }));
-  let next;
+  let nextGate, next;
   try {
     const firstBoundary = await Promise.race([firstGate.reached.then(() => ({ reached: true })), first]);
     if (firstBoundary.error) throw firstBoundary.error;
     assert.equal(firstBoundary.reached, true, "first check returned before release boundary");
+    nextGate = await gatedTracker(t, f, "checked-update", "next-");
     next = nextGate.tracker.check(id, prepared.attempt,
       { command: process.execPath, args: ["-e", ""] }).then(value => ({ value }), error => ({ error }));
     const nextBoundary = await Promise.race([nextGate.reached.then(() => ({ reached: true })), next]);
@@ -974,7 +1067,7 @@ test("lost check-release response cannot clear a newer check owner", async t => 
     assert.equal((await next).value.passed, true);
   } finally {
     await firstGate.release();
-    await nextGate.release();
+    if (nextGate) await nextGate.release();
     await first;
     if (next) await next;
   }
@@ -1088,7 +1181,9 @@ test("history overflow exposes the read ceiling and preserves the backend failur
   const f = await fixture(t);
   const id = await f.create();
   const binary = path.join(path.dirname(f.input), "overflow-bd");
-  await symlink(path.join(packageRoot, "test", "agent-work-test-bd.mjs"), binary);
+  await writeFile(binary,
+    await readFile(path.join(packageRoot, "test", "agent-work-test-bd.mjs")),
+    { mode: 0o700 });
   await writeFile(binary + ".json", JSON.stringify({ mode: "overflow-comments" }));
   const tracker = createWorkTracker({ cwd, actor: "history-contract", binary });
   await assert.rejects(tracker.packet(id), error => error.code === "history-limit" &&
@@ -1176,7 +1271,7 @@ test("check and acceptance metadata merges retain the independent dispatch recei
 });
 
 test("explicit first-case refresh archives proof and requires fresh execution and review", async t => {
-  const f = await fixture(t);
+  const f = await fixture(t, isolationOptions);
   const first = await f.create([], { fixture: { stage: "first-case", visual: true } });
   await f.tracker.note(first, { kind: "finding", text: "Retain this prior observation." });
   const attempt = await f.tracker.prepare(first, { mode: "direct" });
@@ -1219,17 +1314,33 @@ test("explicit first-case refresh archives proof and requires fresh execution an
     { code: "unverified" });
   await assert.rejects(acceptFirstCase(f, first, next.attempt, evidence), { code: "fixture-evidence" });
   const freshEvidence = await firstCaseEvidence(f, { visual: true, prefix: "fresh-" });
-  const replay = await f.tracker.check(first, next.attempt, {
-    command: process.execPath, args: ["-e", ""],
-    firstCase: { report: freshEvidence.report, manifest: path.relative(cwd, freshEvidence.manifestPath),
-      visualEvidence: freshEvidence.visualEvidence },
+  const descriptor = { report: freshEvidence.report, manifest: path.relative(cwd, freshEvidence.manifestPath),
+    visualEvidence: freshEvidence.visualEvidence };
+  await t.test("archive mode without coordinates refuses primary and cleanup before reservation", async () => {
+    const archiveTracker = createWorkTracker({ cwd, actor: "contract-test", evidenceProtection: { mode: "archive" } });
+    const marker = role => path.join(path.dirname(freshEvidence.reportPath), `${role}-must-not-run`);
+    const recordLaunch = role => ({ command: process.execPath,
+      args: ["-e", `require("node:fs").writeFileSync(${JSON.stringify(marker(role))}, "ran")`] });
+    const before = await f.tracker.issue(first);
+    await assert.rejects(archiveTracker.check(first, next.attempt, {
+      ...recordLaunch("primary"), cleanup: recordLaunch("cleanup"), firstCase: descriptor,
+    }), { code: "evidence-archive-unavailable" });
+    await assert.rejects(readFile(marker("primary")), { code: "ENOENT" });
+    await assert.rejects(readFile(marker("cleanup")), { code: "ENOENT" });
+    assert.deepEqual(await f.tracker.issue(first), before);
   });
-  assert.equal(replay.passed, false);
-  const checked = await acceptFirstCase(f, first, next.attempt, freshEvidence);
-  assert.equal(checked.passed, true);
-  await assert.rejects(f.tracker.accept(first, next.attempt), { code: "fixture-review" });
-  await f.tracker.accept(first, next.attempt, { review: firstCaseReview });
-  await assert.rejects(f.tracker.beginDispatch(child, prepared.attempt), { code: "stale-input" });
+  await t.test("native isolation requires a new execution and coordinator review",
+    { skip: nativeIsolationSkip }, async () => {
+    const replay = await f.tracker.check(first, next.attempt, {
+      command: process.execPath, args: ["-e", ""], firstCase: descriptor,
+    });
+    assert.equal(replay.passed, false);
+    const checked = await acceptFirstCase(f, first, next.attempt, freshEvidence);
+    assert.equal(checked.passed, true);
+    await assert.rejects(f.tracker.accept(first, next.attempt), { code: "fixture-review" });
+    await f.tracker.accept(first, next.attempt, { review: firstCaseReview });
+    await assert.rejects(f.tracker.beginDispatch(child, prepared.attempt), { code: "stale-input" });
+  });
   for (let index = 0; index < paths.length; index++)
     assert.deepEqual(await readFile(path.join(cwd, paths[index])), originals[index]);
 });
@@ -1274,6 +1385,58 @@ test("special recovery rejects wrong confirmation, classification, state and tam
   assert.equal((await f.tracker.issue(ordinary)).status, "closed");
 });
 
+test("ordinary retirement preserves a stopped attempt and never supplies prerequisite proof", async t => {
+  const f = await fixture(t);
+  const replacement = await f.create();
+  const superseded = await f.create();
+  const dependent = await f.create([superseded]);
+  const prepared = await f.tracker.prepare(superseded, { mode: "direct" });
+  const previous = await f.tracker.issue(superseded);
+  const input = { id: superseded, operation: "supersede", replacement, status: "in_progress",
+    assignee: previous.assignee, confirmedStopped: true, reason: "Replaced by newer work." };
+  await assert.rejects(runWorkCommand(f.tracker, "recover", { ...input, assignee: "wrong-owner" }),
+    { code: "recovery" });
+  const retired = await runWorkCommand(f.tracker, "recover", input);
+  assert.equal(retired.status, "closed");
+  assert.equal(retired.superseded.replacement, replacement);
+  assert.equal(retired.superseded.attempt, prepared.attempt);
+  assert.equal(retired.cancelled, undefined);
+  assert.equal((await f.tracker.issue(superseded)).metadata.qrclipWork.accepted, undefined);
+  assert.equal(retired.notes.find(n => n.kind === "recovery").previousAttempt.id, prepared.attempt);
+  await assert.rejects(f.tracker.prepare(dependent, { mode: "direct" }), { code: "blocked" });
+  const cancelled = await runWorkCommand(f.tracker, "recover", {
+    id: replacement, operation: "cancel-ordinary", status: "open", assignee: null,
+    confirmedStopped: true, reason: "No longer needed.",
+  });
+  assert.equal(cancelled.status, "closed");
+  assert.equal(cancelled.cancelled.attempt, null);
+  assert.equal(cancelled.superseded, undefined);
+});
+
+test("ordinary retirement refuses live dependencies, children, and existing checked proof", async t => {
+  const f = await fixture(t);
+  const blocker = await f.create();
+  const waiting = await f.create([blocker]);
+  const parent = await f.create();
+  await f.create([], { parent });
+  const retire = (id, status = "open", assignee = null) =>
+    runWorkCommand(f.tracker, "recover", { id, operation: "cancel-ordinary", status, assignee,
+      confirmedStopped: true, reason: "Do not cancel protected work." });
+  for (const [id, related] of [[waiting, blocker], [parent, null]]) {
+    await assert.rejects(retire(id), error => error.code === "recovery" &&
+      error.message.includes(related || "children"));
+    assert.equal((await f.tracker.issue(id)).status, "open");
+  }
+  const checked = await f.create();
+  const { attempt } = await f.tracker.prepare(checked, { mode: "direct" });
+  const proof = await f.tracker.check(checked, attempt, { command: process.execPath, args: ["-e", ""] });
+  assert.equal(proof.passed, true);
+  await assert.rejects(retire(checked, "in_progress", `omo:${attempt}`), { code: "recovery" });
+  const row = await f.tracker.issue(checked);
+  assert.equal(row.status, "in_progress");
+  assert.deepEqual(row.metadata.qrclipWork.checked.receipt, proof.receipt);
+});
+
 test("cancelled undispatched expansion is archived closed and cannot admit dependent work", async t => {
   const f = await fixture(t);
   const first = await f.create([], { fixture: { stage: "first-case", visual: false } });
@@ -1308,7 +1471,7 @@ test("cancelled undispatched expansion is archived closed and cannot admit depen
 });
 
 test("expansion cancellation refuses active dispatch, receipt, check and transition owners", async t => {
-  const f = await fixture(t);
+  const f = await fixture(t, isolationOptions);
   const first = await f.create([], { fixture: { stage: "first-case", visual: false } });
   const firstAttempt = await f.tracker.prepare(first, { mode: "direct" });
   await acceptFirstCase(f, first, firstAttempt.attempt, await firstCaseEvidence(f));
@@ -1325,20 +1488,23 @@ test("expansion cancellation refuses active dispatch, receipt, check and transit
   await refuse();
   await f.tracker.dispatched(child, prepared.attempt, { taskId: "st_cancellation_receipt" });
   await refuse();
-  await f.tracker.check(child, prepared.attempt, { command: process.execPath, args: ["-e", ""] });
-  await refuse();
-  const gate = await gatedTracker(t, f, "close-update");
-  const accepting = gate.tracker.accept(child, prepared.attempt)
-    .then(value => ({ value }), error => ({ error }));
-  try {
-    await gate.reached;
+  await t.test("published check and active acceptance owner", { skip: nativeIsolationSkip }, async st => {
+    const proof = await f.tracker.check(child, prepared.attempt, { command: process.execPath, args: ["-e", ""] });
+    assert.equal(proof.passed, true);
     await refuse();
-    await gate.release();
-    assert.equal((await accepting).value.accepted, true);
-  } finally {
-    await gate.release();
-    await accepting;
-  }
+    const gate = await gatedTracker(st, f, "close-update");
+    const accepting = gate.tracker.accept(child, prepared.attempt)
+      .then(value => ({ value }), error => ({ error }));
+    try {
+      await gate.reached;
+      await refuse();
+      await gate.release();
+      assert.equal((await accepting).value.accepted, true);
+    } finally {
+      await gate.release();
+      await accepting;
+    }
+  });
 });
 
 test("cancellation and dispatch reservation have exactly one winner", async t => {
@@ -1649,20 +1815,20 @@ test("open cancellation rejects metadata changed before its exclusive reservatio
   }
 });
 
-test("cancellation close cannot overwrite a replacement check owner at the same blocked status", async t => {
-  const f = await fixture(t);
+test("cancellation close cannot overwrite a replacement check owner at the same blocked status",
+  { skip: nativeIsolationSkip }, async t => {
+  const f = await fixture(t, isolationOptions);
   const first = await f.create([], { fixture: { stage: "first-case", visual: false } });
   const firstAttempt = await f.tracker.prepare(first, { mode: "direct" });
   await acceptFirstCase(f, first, firstAttempt.attempt, await firstCaseEvidence(f));
   await f.tracker.accept(first, firstAttempt.attempt, { review: firstCaseReview });
   const child = await f.create([], { fixture: { stage: "expansion", firstCase: first } });
   const gate = await gatedTracker(t, f, "close-update");
-  const nextGate = await gatedTracker(t, f, "checked-update", "replacement-");
   const pending = gate.tracker.recover(child, { operation: "cancel-expansion",
     assignee: null, status: "open", confirmedStopped: true,
     reason: "Cancel only under the reserved cancellation owner." })
     .then(value => ({ value }), error => ({ error }));
-  let checking;
+  let nextGate, checking;
   try {
     await gate.reached;
     const reserved = await f.tracker.issue(child);
@@ -1672,6 +1838,7 @@ test("cancellation close cannot overwrite a replacement check owner at the same 
       confirmedStopped: true, reason: "Disposable fixture supersedes its parked cancellation." });
     const next = await f.tracker.prepare(child);
     await f.tracker.beginDispatch(child, next.attempt);
+    nextGate = await gatedTracker(t, f, "checked-update", "replacement-");
     checking = nextGate.tracker.check(child, next.attempt,
       { command: process.execPath, args: ["-e", ""] })
       .then(value => ({ value }), error => ({ error }));
@@ -1692,7 +1859,7 @@ test("cancellation close cannot overwrite a replacement check owner at the same 
     assert.equal((await checking).value.passed, true);
   } finally {
     await gate.release();
-    await nextGate.release();
+    if (nextGate) await nextGate.release();
     await pending;
     if (checking) await checking;
   }
@@ -1907,7 +2074,7 @@ test("prepare parked across accept and refresh cannot erase historical artifact 
 });
 
 test("fresh report and PNG reusing an old manifest preserve every historical artifact byte", async t => {
-  const f = await fixture(t);
+  const f = await fixture(t, isolationOptions);
   const first = await f.create([], { fixture: { stage: "first-case", visual: true } });
   const attempt = await f.tracker.prepare(first, { mode: "direct" });
   const evidence = await firstCaseEvidence(f, { visual: true });
@@ -1945,13 +2112,15 @@ test("fresh report and PNG reusing an old manifest preserve every historical art
   assert.deepEqual(archive.previous.accepted, proof);
   assert.deepEqual(archive.preservedArtifacts, mapping);
 
-  const next = await f.tracker.prepare(first, { mode: "direct" });
-  const freshEvidence = await firstCaseEvidence(f, { visual: true, prefix: "fresh-" });
-  const report = JSON.parse(await readFile(freshEvidence.reportPath, "utf8"));
-  report.observation.manifestPath = path.relative(cwd, manifestPath);
-  await writeFile(freshEvidence.reportPath, JSON.stringify(report));
-  const witness = path.join(path.dirname(freshEvidence.reportPath), "historic-preservation-witness.json");
-  const command = `
+  await t.test("isolated execution denies historical writes and accepts a second fresh generation",
+    { skip: nativeIsolationSkip }, async () => {
+    const next = await f.tracker.prepare(first, { mode: "direct" });
+    const freshEvidence = await firstCaseEvidence(f, { visual: true, prefix: "fresh-" });
+    const report = JSON.parse(await readFile(freshEvidence.reportPath, "utf8"));
+    report.observation.manifestPath = path.relative(cwd, manifestPath);
+    await writeFile(freshEvidence.reportPath, JSON.stringify(report));
+    const witness = path.join(path.dirname(freshEvidence.reportPath), "historic-preservation-witness.json");
+    const command = `
     const fs = require("node:fs");
     const assert = require("node:assert/strict");
     const mapping = ${JSON.stringify(mapping)};
@@ -1982,38 +2151,39 @@ test("fresh report and PNG reusing an old manifest preserve every historical art
     verify();
     fs.writeFileSync(${JSON.stringify(witness)}, JSON.stringify({before:true,after:true,denied:true}));
   `;
-  const rejected = await f.tracker.check(first, next.attempt, {
-    command: process.execPath, args: ["-e", command],
-    firstCase: { report: freshEvidence.report, manifest: path.relative(cwd, freshEvidence.manifestPath),
-      visualEvidence: freshEvidence.visualEvidence },
-  });
-  assert.equal(rejected.passed, false);
-  assert.equal(rejected.firstCase, undefined);
-  assert.deepEqual(JSON.parse(await readFile(witness, "utf8")), { before: true, after: true, denied: true });
-  assert.equal(JSON.parse(await readFile(path.join(cwd, rejected.receipt.path), "utf8")).commands[0].code, 0);
-  for (const file of historicPaths) {
-    assert.deepEqual(await readFile(path.join(cwd, file)), Buffer.from(originals[file], "base64"));
-    assert.deepEqual(await readFile(path.join(cwd, mapping[file].path)), Buffer.from(originals[file], "base64"));
-  }
-  await assert.rejects(f.tracker.accept(first, next.attempt, { review: firstCaseReview }), { code: "unverified" });
+    const rejected = await f.tracker.check(first, next.attempt, {
+      command: process.execPath, args: ["-e", command],
+      firstCase: { report: freshEvidence.report, manifest: path.relative(cwd, freshEvidence.manifestPath),
+        visualEvidence: freshEvidence.visualEvidence },
+    });
+    assert.equal(rejected.passed, false);
+    assert.equal(rejected.firstCase, undefined);
+    assert.deepEqual(JSON.parse(await readFile(witness, "utf8")), { before: true, after: true, denied: true });
+    assert.equal(JSON.parse(await readFile(path.join(cwd, rejected.receipt.path), "utf8")).commands[0].code, 0);
+    for (const file of historicPaths) {
+      assert.deepEqual(await readFile(path.join(cwd, file)), Buffer.from(originals[file], "base64"));
+      assert.deepEqual(await readFile(path.join(cwd, mapping[file].path)), Buffer.from(originals[file], "base64"));
+    }
+    await assert.rejects(f.tracker.accept(first, next.attempt, { review: firstCaseReview }), { code: "unverified" });
 
-  const secondEvidence = await firstCaseEvidence(f, { visual: true, prefix: "second-" });
-  assert.equal((await acceptFirstCase(f, first, next.attempt, secondEvidence)).passed, true);
-  await f.tracker.accept(first, next.attempt, { review: firstCaseReview });
-  const secondAccepted = await f.tracker.issue(first);
-  await writeFile(f.input, "stale source for a second historic generation");
-  await f.tracker.recover(first, { operation: "refresh-first-case",
-    assignee: secondAccepted.assignee, status: "closed", confirmedStopped: true,
-    reason: "Append a second archive without replacing any previous bytes or mappings." });
-  const generations = (await f.tracker.issue(first)).metadata.qrclipWork.artifactArchives;
-  assert.equal(generations.length, 2);
-  assert.deepEqual(generations[0], refreshed.metadata.qrclipWork.artifactArchives[0]);
-  const firstPng = mapping[evidence.visualEvidence[0]];
-  const secondPng = generations[1].artifacts[secondEvidence.visualEvidence[0]];
-  assert.equal(firstPng.sha256, secondPng.sha256);
-  assert.notEqual(firstPng.path, secondPng.path);
-  for (const file of historicPaths)
-    assert.deepEqual(await readFile(path.join(cwd, mapping[file].path)), Buffer.from(originals[file], "base64"));
+    const secondEvidence = await firstCaseEvidence(f, { visual: true, prefix: "second-" });
+    assert.equal((await acceptFirstCase(f, first, next.attempt, secondEvidence)).passed, true);
+    await f.tracker.accept(first, next.attempt, { review: firstCaseReview });
+    const secondAccepted = await f.tracker.issue(first);
+    await writeFile(f.input, "stale source for a second historic generation");
+    await f.tracker.recover(first, { operation: "refresh-first-case",
+      assignee: secondAccepted.assignee, status: "closed", confirmedStopped: true,
+      reason: "Append a second archive without replacing any previous bytes or mappings." });
+    const generations = (await f.tracker.issue(first)).metadata.qrclipWork.artifactArchives;
+    assert.equal(generations.length, 2);
+    assert.deepEqual(generations[0], refreshed.metadata.qrclipWork.artifactArchives[0]);
+    const firstPng = mapping[evidence.visualEvidence[0]];
+    const secondPng = generations[1].artifacts[secondEvidence.visualEvidence[0]];
+    assert.equal(firstPng.sha256, secondPng.sha256);
+    assert.notEqual(firstPng.path, secondPng.path);
+    for (const file of historicPaths)
+      assert.deepEqual(await readFile(path.join(cwd, mapping[file].path)), Buffer.from(originals[file], "base64"));
+  });
 });
 
 test("damaged historical archive refuses the next command before any execution", async t => {
@@ -2029,7 +2199,8 @@ test("damaged historical archive refuses the next command before any execution",
     assignee: accepted.assignee, status: "closed", confirmedStopped: true,
     reason: "Keep the next command behind verified historic bytes." });
   const next = await f.tracker.prepare(first, { mode: "direct" });
-  const archive = (await f.tracker.issue(first)).metadata.qrclipWork.artifactArchives[0];
+  const before = await f.tracker.issue(first);
+  const archive = before.metadata.qrclipWork.artifactArchives[0];
   const retained = path.join(cwd, archive.artifacts[evidence.report].path);
   const original = await readFile(retained);
   const marker = path.join(path.dirname(f.input), "must-not-execute.txt");
@@ -2047,7 +2218,7 @@ test("damaged historical archive refuses the next command before any execution",
     const after = await f.tracker.issue(first);
     assert.equal(after.status, "in_progress");
     assert.equal(after.assignee, "omo:" + next.attempt);
-    assert.equal(after.metadata.qrclipWork.checked, null);
+    assert.deepEqual(after.metadata, before.metadata, "Damaged retention is rejected before reservation");
   } finally {
     await chmod(retained, 0o600);
     await writeFile(retained, original);
@@ -2055,8 +2226,9 @@ test("damaged historical archive refuses the next command before any execution",
   }
 });
 
-test("read-only commands and cleanup preserve original evidence and archive paths", async t => {
-  const f = await fixture(t);
+test("read-only commands and cleanup preserve original evidence and archive paths",
+  { skip: nativeIsolationSkip }, async t => {
+  const f = await fixture(t, isolationOptions);
   const scenario = await refreshedProtectedCase(f);
   const result = await f.tracker.check(scenario.id, scenario.attempt, {
     command: process.execPath, args: ["-e", immutableProbeCode(scenario, "primary")],
@@ -2106,8 +2278,9 @@ test("protected checks require explicit fresh report manifest and visual destina
 
 test("real observation contexts discover stage6-shaped first-case manifests without guessed paths", async t => {
   for (const protectedCase of [false, true]) {
-    await t.test(protectedCase ? "protected fresh directory" : "ordinary legacy descriptor", async st => {
-      const f = await fixture(st);
+    await t.test(protectedCase ? "protected fresh directory" : "ordinary legacy descriptor",
+      { skip: protectedCase && nativeIsolationSkip }, async st => {
+      const f = await fixture(st, protectedCase ? isolationOptions : undefined);
       const scenario = protectedCase ? await refreshedProtectedCase(f) : undefined;
       const id = scenario?.id ?? await f.create([], { fixture: { stage: "first-case", visual: true } });
       const attempt = scenario?.attempt ?? (await f.tracker.prepare(id, { mode: "direct" })).attempt;
@@ -2117,7 +2290,7 @@ test("real observation contexts discover stage6-shaped first-case manifests with
       const proof = await f.tracker.check(id, attempt, {
         command: process.execPath,
         args: ["-e", `(async()=>{${scenario ? `{${immutableProbeCode(scenario, "primary")}}` : ""}
-          ${observationFirstCaseCode(evidence, observationDirectory)}})().catch(e=>{console.error(e);process.exitCode=1})`],
+          ${await observationFirstCaseCode(evidence, observationDirectory)}})().catch(e=>{console.error(e);process.exitCode=1})`],
         firstCase: { report: evidence.report, visualEvidence: evidence.visualEvidence,
           ...(protectedCase ? { observationDirectory: path.relative(cwd, observationDirectory) } : {}) },
         ...(scenario ? { cleanup: { command: process.execPath,
@@ -2146,10 +2319,11 @@ test("real observation contexts discover stage6-shaped first-case manifests with
   }
 });
 
-test("discovered observations reject old outside symlink and hardlink manifests after cleanup", async t => {
+test("discovered observations reject old outside symlink and hardlink manifests after cleanup",
+  { skip: nativeIsolationSkip }, async t => {
   for (const attack of ["old manifest", "outside manifest", "cleanup old manifest", "symlink", "hardlink"]) {
     await t.test(attack, async st => {
-      const f = await fixture(st);
+      const f = await fixture(st, isolationOptions);
       const scenario = await refreshedProtectedCase(f);
       const observationDirectory = path.join(path.dirname(scenario.fresh.reportPath), "observation");
       await mkdir(observationDirectory);
@@ -2157,7 +2331,7 @@ test("discovered observations reject old outside symlink and hardlink manifests 
         attack === "outside manifest" ? scenario.fresh.manifestPath : undefined;
       const proof = await f.tracker.check(scenario.id, scenario.attempt, {
         command: process.execPath,
-        args: ["-e", `(async()=>{${observationFirstCaseCode(scenario.fresh, observationDirectory,
+        args: ["-e", `(async()=>{${await observationFirstCaseCode(scenario.fresh, observationDirectory,
           { reportedManifest, copyManifest: attack === "outside manifest",
             alias: ["symlink", "hardlink"].includes(attack) ? attack : undefined })}})()
           .catch(e=>{console.error(e);process.exitCode=1})`],
@@ -2330,8 +2504,9 @@ test("interrupted refresh cannot lose accepted proof through generic recovery", 
   }
 });
 
-test("unavailable filesystem protection refuses primary and cleanup with the first cause retained", async t => {
-  const f = await fixture(t);
+test("unavailable filesystem protection refuses primary and cleanup with the first cause retained",
+  { skip: nativeIsolationRoute }, async t => {
+  const f = await fixture(t, isolationOptions);
   const scenario = await refreshedProtectedCase(f);
   const bin = path.join(path.dirname(f.input), "unavailable-bin");
   await mkdir(bin);
@@ -2359,8 +2534,9 @@ test("unavailable filesystem protection refuses primary and cleanup with the fir
   assert.equal(after.metadata.qrclipWork.checked, null);
 });
 
-test("protected cleanup cannot hide the primary failure or alter original receipt bytes", async t => {
-  const f = await fixture(t);
+test("protected cleanup cannot hide the primary failure or alter original receipt bytes",
+  { skip: nativeIsolationSkip }, async t => {
+  const f = await fixture(t, isolationOptions);
   const scenario = await refreshedProtectedCase(f);
   const result = await f.tracker.check(scenario.id, scenario.attempt, {
     command: process.execPath, args: ["-e", "process.exit(7)"],
@@ -2378,8 +2554,9 @@ test("protected cleanup cannot hide the primary failure or alter original receip
     assert.deepEqual(await readFile(path.join(cwd, file)), Buffer.from(scenario.bytes[file], "base64"));
 });
 
-test("fresh writable trees cannot contain hard-link aliases of original evidence", async t => {
-  const f = await fixture(t);
+test("fresh writable trees cannot contain hard-link aliases of original evidence",
+  { skip: nativeIsolationSkip }, async t => {
+  const f = await fixture(t, isolationOptions);
   const scenario = await refreshedProtectedCase(f);
   const alias = path.join(path.dirname(scenario.fresh.reportPath), "old-evidence-alias");
   const marker = path.join(path.dirname(scenario.fresh.reportPath), "alias-command-must-not-run");
@@ -2445,56 +2622,4 @@ test("partial refresh resumes safely and fixture cleanup removes only its own ar
     await gate.release();
     await pending;
   }
-});
-
-test("ordinary retirement preserves a stopped attempt and never supplies prerequisite proof", async t => {
-  const f = await fixture(t);
-  const replacement = await f.create();
-  const superseded = await f.create();
-  const dependent = await f.create([superseded]);
-  const prepared = await f.tracker.prepare(superseded, { mode: "direct" });
-  const previous = await f.tracker.issue(superseded);
-  const input = { id: superseded, operation: "supersede", replacement, status: "in_progress",
-    assignee: previous.assignee, confirmedStopped: true, reason: "Replaced by newer work." };
-  await assert.rejects(runWorkCommand(f.tracker, "recover", { ...input, assignee: "wrong-owner" }),
-    { code: "recovery" });
-  const retired = await runWorkCommand(f.tracker, "recover", input);
-  assert.equal(retired.status, "closed");
-  assert.equal(retired.superseded.replacement, replacement);
-  assert.equal(retired.superseded.attempt, prepared.attempt);
-  assert.equal(retired.cancelled, undefined);
-  assert.equal((await f.tracker.issue(superseded)).metadata.qrclipWork.accepted, undefined);
-  assert.equal(retired.notes.find(n => n.kind === "recovery").previousAttempt.id, prepared.attempt);
-  await assert.rejects(f.tracker.prepare(dependent, { mode: "direct" }), { code: "blocked" });
-  const cancelled = await runWorkCommand(f.tracker, "recover", {
-    id: replacement, operation: "cancel-ordinary", status: "open", assignee: null,
-    confirmedStopped: true, reason: "No longer needed.",
-  });
-  assert.equal(cancelled.status, "closed");
-  assert.equal(cancelled.cancelled.attempt, null);
-  assert.equal(cancelled.superseded, undefined);
-});
-
-test("ordinary retirement refuses live dependencies, children, and existing checked proof", async t => {
-  const f = await fixture(t);
-  const blocker = await f.create();
-  const waiting = await f.create([blocker]);
-  const parent = await f.create();
-  await f.create([], { parent });
-  const retire = (id, status = "open", assignee = null) =>
-    runWorkCommand(f.tracker, "recover", { id, operation: "cancel-ordinary", status, assignee,
-      confirmedStopped: true, reason: "Do not cancel protected work." });
-  for (const [id, related] of [[waiting, blocker], [parent, null]]) {
-    await assert.rejects(retire(id), error => error.code === "recovery" &&
-      error.message.includes(related || "children"));
-    assert.equal((await f.tracker.issue(id)).status, "open");
-  }
-  const checked = await f.create();
-  const { attempt } = await f.tracker.prepare(checked, { mode: "direct" });
-  const proof = await f.tracker.check(checked, attempt, { command: process.execPath, args: ["-e", ""] });
-  assert.equal(proof.passed, true);
-  await assert.rejects(retire(checked, "in_progress", `omo:${attempt}`), { code: "recovery" });
-  const row = await f.tracker.issue(checked);
-  assert.equal(row.status, "in_progress");
-  assert.deepEqual(row.metadata.qrclipWork.checked.receipt, proof.receipt);
 });

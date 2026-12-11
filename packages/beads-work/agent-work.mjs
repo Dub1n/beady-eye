@@ -8,8 +8,11 @@ import path from "node:path";
 import { release, version } from "node:os";
 import { createRunContext } from "./harness-observation.mjs";
 import { verifyEvidenceSeal } from "./evidence-seal.mjs";
+import { liveEvidenceProviders } from "./evidence-consumers.mjs";
 import { resolveTrustedFixture } from "./trusted-fixtures.mjs";
 import { projectOrdinarySealInputs } from "./seal-preflight.mjs";
+import { lifecycleArchive } from "./lifecycle-archive.mjs";
+import { receiptStageTrace, sendWatcherChange } from "./watcher-change.mjs";
 
 const execute = promisify(execFile);
 const hash = bytes => createHash("sha256").update(bytes).digest("hex");
@@ -65,10 +68,12 @@ export function parseWorkMarker(text) {
   return match ? { id: match[1], attempt: match[2] } : null;
 }
 
-export function createWorkTracker({ cwd, actor, binary = "bd", beforeCall, env,
-  allowWslEvidenceChecks = false, trustedFixtures = {}, readBinding }) {
+export function createWorkTracker({ cwd, actor, binary = "bd", beforeCall, env, lifecycleArchivePath,
+  allowWslEvidenceChecks = false, evidenceProtection = { mode: "archive" },
+  trustedFixtures = {}, readBinding, watcherHint }) {
   const root = path.resolve(cwd);
   if (!actor || actor.length > 160) throw new WorkError("actor", "A bounded session identity is required.");
+  const archive = lifecycleArchive(root, actor, lifecycleArchivePath);
   const actorFor = attempt => `omo:${attempt}`;
   const artifactRoot = path.join(".beads", "retired-artifacts");
   if (!trustedFixtures || typeof trustedFixtures !== "object" || Array.isArray(trustedFixtures) ||
@@ -80,19 +85,47 @@ export function createWorkTracker({ cwd, actor, binary = "bd", beforeCall, env,
       throw new WorkError("scope", "Work inputs must be paths inside this checkout.");
     return path.relative(root, full);
   };
-  async function bd(args, commandActor = actor, readOnly = false) {
+  async function bd(args, commandActor = actor, readOnly = false, { receiptLookup, timing } = {}) {
+    const timeout = readBinding?.route === null ? 30_000 : 15_000;
     try {
       if (readOnly && args[0] !== "show")
         throw new WorkError("operation", "Seal preflight permits only exact issue reads.");
       const commandArgs = ["--sandbox", ...(readOnly ? ["--readonly"] : []), "--actor", commandActor, ...args, "--json"];
-      await beforeCall?.({ args: commandArgs });
-      const { stdout } = await execute(binary, commandArgs, {
-        cwd: root, env: { ...(env ?? process.env), GIT_MASTER: "1" },
-        timeout: 15000, maxBuffer: WORK_HISTORY_LIMITS.readByteLimit,
-      });
-      return JSON.parse(stdout);
+      const started = timing && performance.now();
+      let cliStarted;
+      let response;
+      try {
+        await beforeCall?.({ args: commandArgs });
+        cliStarted = timing && performance.now();
+        response = await execute(binary, commandArgs, {
+          cwd: root, env: { ...(env ?? process.env), GIT_MASTER: "1" },
+          timeout, maxBuffer: WORK_HISTORY_LIMITS.readByteLimit,
+        });
+      } finally {
+        if (timing) {
+          const finished = performance.now();
+          timing.trace(timing.reason, started, {
+            beforeCallMs: beforeCall ? (cliStarted ?? finished) - started : undefined,
+            cliMs: cliStarted === undefined ? undefined : finished - cliStarted,
+          });
+        }
+      }
+      const { stdout } = response;
+      const result = JSON.parse(stdout);
+      if (watcherHint?.checkout === root && !readOnly &&
+          ((args[0] === "create" && typeof result?.id === "string") ||
+           (args[0] === "update" && result?.[0]?.id === args[1]) ||
+           (args[0] === "comments" && args[1] === "add"))) {
+        // Delivery must not consume any remaining guarded check or write budget.
+        void sendWatcherChange(watcherHint, receiptLookup);
+      }
+      return result;
     } catch (error) {
       if (!(error instanceof Error)) throw error;
+      if (error.killed && error.signal === "SIGTERM")
+        throw new WorkError("tracker-timeout",
+          `Beads ${args[0]} exceeded its ${timeout} ms command deadline; inspect the tracker before retrying.`,
+          { cause: error });
       if (args[0] === "comments" && args[1] !== "add" && error.code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER")
         throw new WorkError("history-limit",
           `Retained comment output exceeds ${WORK_HISTORY_LIMITS.readByteLimit} bytes. ${WORK_HISTORY_LIMITS.recovery}`,
@@ -100,10 +133,10 @@ export function createWorkTracker({ cwd, actor, binary = "bd", beforeCall, env,
       throw error;
     }
   }
-  async function issue(id, readOnly = false) {
+  async function issue(id, readOnly = false, timing) {
     if (typeof id !== "string" || !/^[a-zA-Z0-9.-]+$/.test(id))
       throw new WorkError("issue", "Invalid work identifier.");
-    const values = await bd(["show", id], actor, readOnly);
+    const values = await bd(["show", id], actor, readOnly, timing && { timing });
     if (readOnly && (!Array.isArray(values) || values.length !== 1))
       throw new WorkError("issue", "Seal preflight requires one unambiguous exact work identifier.");
     const [value] = values;
@@ -449,7 +482,8 @@ export function createWorkTracker({ cwd, actor, binary = "bd", beforeCall, env,
     }
     return baseline;
   }
-  async function trustedEvidenceFiles(work, upstream, extraPaths, projectInputs, { external = false } = {}) {
+  async function trustedEvidenceFiles(work, upstream, extraPaths, projectInputs,
+    { external = false, includeSources = true } = {}) {
     const files = external ? Object.create(null) : await captureTrustedEvidence(work, upstream, extraPaths);
     const add = (file, digest) => {
       if (typeof file !== "string" || typeof digest !== "string" || !/^[a-f0-9]{64}$/.test(digest))
@@ -484,10 +518,11 @@ export function createWorkTracker({ cwd, actor, binary = "bd", beforeCall, env,
             `Protected evidence has no accepted Beads digest: ${file}`);
     }
     for (const proof of acceptedProofs) {
-      for (const [file, digest] of Object.entries(proof.sources || {})) {
-        if (!/^[a-f0-9]{64}$/.test(digest)) continue;
-        add(file, digest);
-      }
+      if (includeSources)
+        for (const [file, digest] of Object.entries(proof.sources || {})) {
+          if (!/^[a-f0-9]{64}$/.test(digest)) continue;
+          add(file, digest);
+        }
       for (const item of [...(proof.retainedEvidence || []), ...(proof.inheritedRetainedEvidence || [])])
         add(item.path, item.sha256);
       addArtifacts(proof.firstCase?.artifacts);
@@ -573,12 +608,64 @@ export function createWorkTracker({ cwd, actor, binary = "bd", beforeCall, env,
     return { sources, paths, receipts, retainedEvidence, protectedArtifacts: [...new Set(protectedArtifacts)],
       artifactArchives, acceptedProofs };
   }
-  async function update(id, args, commandActor = actor) {
-    const [value] = await bd(["update", id, ...args], commandActor);
+  async function liveProtection(current, upstream) {
+    const rows = await bd(["list", "--all", "--include-gates", "--limit", "0"]);
+    if (!Array.isArray(rows) || rows.length > 4096 ||
+        !rows.some(row => row?.id === current.id && row.status === current.status &&
+          row.assignee === current.assignee))
+      throw new WorkError("evidence-inventory", "Beads did not return a complete current evidence inventory.");
+    const providers = liveEvidenceProviders(rows);
+    const acceptedProofs = [...upstream.acceptedProofs];
+    const artifactArchives = [...upstream.artifactArchives];
+    const paths = new Set(upstream.protectedArtifacts);
+    const addProof = proof => {
+      if (!proof?.receipt || typeof proof.receipt.path !== "string")
+        throw new WorkError("evidence-inventory", "A live accepted proof is missing its receipt.");
+      acceptedProofs.push(proof);
+      paths.add(relative(proof.receipt.path));
+      for (const file of Object.keys(proof.firstCase?.artifacts || {})) paths.add(relative(file));
+      for (const file of [...(proof.retainedEvidence || []), ...(proof.inheritedRetainedEvidence || [])])
+        paths.add(relative(file.path));
+    };
+    for (const row of rows) {
+      const work = row.metadata?.qrclipWork;
+      if (work?.version !== 1) continue;
+      const open = !["closed", "tombstone"].includes(row.status);
+      if (!open && !providers.has(row.id)) continue;
+      if (work.accepted && (providers.has(row.id) || open)) {
+        addProof(work.accepted);
+        for (const generation of work.revalidations || []) {
+          addProof({ receipt: generation.receipt });
+          addProof(generation.proof);
+        }
+      }
+      artifactArchives.push(...(work.artifactArchives || []));
+      for (const file of await verifyArtifactArchives(work)) paths.add(file);
+    }
+    return { protectedArtifacts: [...paths], acceptedProofs, artifactArchives };
+  }
+  async function update(id, args, commandActor = actor, diagnostic) {
+    // All writer update options are flag/value pairs; text values are not flags.
+    const flag = key => args.findIndex((arg, index) => index % 2 === 0 && arg === key);
+    const before = flag("--if-status");
+    const after = flag("--status");
+    const revision = archive && before >= 0 && after >= 0 && args[before + 1] !== args[after + 1]
+      ? randomUUID() : undefined;
+    const options = [...args];
+    if (revision) {
+      const meta = flag("--metadata");
+      if (meta < 0) options.push("--metadata", JSON.stringify({ bdiLifecycleRevision: revision }));
+      else options[meta + 1] = JSON.stringify({
+        ...JSON.parse(options[meta + 1]), bdiLifecycleRevision: revision,
+      });
+    }
+    const [value] = await bd(["update", id, ...options], commandActor, false, diagnostic);
+    if (revision && value?.id === id && value.status === args[after + 1])
+      await archive("update", value);
     return value;
   }
-  async function owned(id, attempt) {
-    const value = await issue(id);
+  async function owned(id, attempt, timing) {
+    const value = await issue(id, false, timing);
     const work = workData(value);
     if (work.attempt?.id !== attempt || value.assignee !== actorFor(attempt))
       throw new WorkError("ownership", "The work attempt is no longer owned.");
@@ -637,7 +724,7 @@ export function createWorkTracker({ cwd, actor, binary = "bd", beforeCall, env,
       dispatch: value.metadata?.qrclipDispatch?.attemptId === work.attempt?.id
         ? receiptPacket(value.metadata.qrclipDispatch) : undefined,
       dependencies: (value.dependencies || []).map(d => ({ id: d.id, status: d.status, type: d.dependency_type })),
-      labels: value.labels || [], fixture: work.fixture, cancelled: work.cancelled, superseded: work.superseded,
+       labels: value.labels || [], fixture: work.fixture, cancelled: work.cancelled, superseded: work.superseded,
       notes, omittedNotes: Math.max(0, comments.length - notes.length),
       history: { readByteLimit: WORK_HISTORY_LIMITS.readByteLimit, retainedNotes: comments.length,
         packetNoteLimit: WORK_HISTORY_LIMITS.packetNoteLimit },
@@ -650,9 +737,10 @@ export function createWorkTracker({ cwd, actor, binary = "bd", beforeCall, env,
       prerequisites, verifyArtifactArchives, fingerprint,
     }),
     limits: () => ({ ...WORK_HISTORY_LIMITS, fixtureGateVersion: 1,
-      recoveryContractVersion: WORK_INTERFACE.recoveryContractVersion, ordinaryRetirementVersion: 1, deadlineContractVersion: 1,
+       recoveryContractVersion: WORK_INTERFACE.recoveryContractVersion, ordinaryRetirementVersion: 1, deadlineContractVersion: 1,
       wslFixtureExceptionVersion: 1, retainedEvidenceCheckVersion: 1,
       trustedFixtureCheckVersion: 1, evidenceSealVersion: 1, externalEvidenceArchiveVersion: 1,
+      lifecycleArchiveVersion: 1, lifecycleArchiveConfigured: Boolean(archive),
       ordinaryRevalidationVersion: 1, ordinarySealPreflightVersion: 1,
       ordinarySealProposalVersion: 1 }),
     async create({ title, objective, paths = [], blockedBy = [], acceptance = "",
@@ -675,8 +763,10 @@ export function createWorkTracker({ cwd, actor, binary = "bd", beforeCall, env,
         [...new Set(["omo-work", ...tags])].join(","),
         "--acceptance", acceptance,
         "--type", type, ...(parent ? ["--parent", parent] : []),
-        "--metadata", JSON.stringify({ qrclipWork: { version: 1, paths: scope, fixture: contract } }),
+        "--metadata", JSON.stringify({ qrclipWork: { version: 1, paths: scope, fixture: contract },
+          ...(archive && { bdiLifecycleRevision: randomUUID() }) }),
         ...(dependencies.length ? ["--deps", dependencies.join(",")] : [])]);
+      await archive?.("create", value, parent);
       return { id: value.id, title: value.title };
     },
     async edit(id, { title, objective, acceptance, fixture, parent, labels }) {
@@ -1253,7 +1343,10 @@ export function createWorkTracker({ cwd, actor, binary = "bd", beforeCall, env,
       return packet(id);
     },
     async dispatched(id, attempt, result) {
-      const { value } = await owned(id, attempt);
+      const receiptLookup = { id, attempt };
+      const trace = watcherHint?.checkout === root && receiptStageTrace(watcherHint, receiptLookup);
+      const timing = reason => trace ? { trace, reason } : undefined;
+      const { value } = await owned(id, attempt, timing("owned-read"));
       const receipt = { attemptId: attempt, taskId: result.taskId || null, childSession: result.childSession || null,
         error: result.error || null, toolCallId: result.toolCallId || null,
         nativeStatus: result.nativeStatus || null, resultSha256: result.resultSha256 || null,
@@ -1268,9 +1361,10 @@ export function createWorkTracker({ cwd, actor, binary = "bd", beforeCall, env,
       // cannot both pass the duplicate check after an owner/status ABA.
       const publishing = `${actorFor(attempt)}:receipt:${randomUUID()}`;
       await update(id, ["--if-assignee", actorFor(attempt), "--if-status", "in_progress",
-        "--assignee", publishing, "--status", "blocked"], actorFor(attempt));
+        "--assignee", publishing, "--status", "blocked"], actorFor(attempt),
+      { timing: timing("reservation-cas") });
       try {
-        const latest = await issue(id);
+        const latest = await issue(id, false, timing("exact-reread"));
         if (latest.assignee !== publishing || workData(latest).attempt?.id !== attempt ||
             (result.admission && !isDeepStrictEqual(latest.metadata?.qrclipAdmission, result.admission)))
           throw new WorkError("ownership", "The receipt publication is no longer owned.");
@@ -1280,7 +1374,8 @@ export function createWorkTracker({ cwd, actor, binary = "bd", beforeCall, env,
         // snapshot here: a newer check may have completed before reservation.
         await update(id, ["--if-assignee", publishing, "--if-status", "blocked",
           "--assignee", actorFor(attempt), "--status", receipt.error ? "blocked" : "in_progress",
-          "--metadata", JSON.stringify({ qrclipDispatch: receipt })], publishing);
+          "--metadata", JSON.stringify({ qrclipDispatch: receipt })], publishing,
+        { receiptLookup, timing: timing("publish-cas") });
         return receipt;
       } catch (error) {
         if (!(error instanceof Error)) throw error;
@@ -1426,18 +1521,23 @@ export function createWorkTracker({ cwd, actor, binary = "bd", beforeCall, env,
       } else if (firstCase !== undefined) {
         throw new WorkError("fixture-evidence", "Declare first-case work before attaching platform evidence.");
       }
-      // Ordinary blocking prerequisites protect at least an accepted receipt.
-      // Gate-only checks keep this conservative protection requirement too.
-      // Check before reserving an owner, creating receipts or launching either
-      // command. WSL interop executes outside the Linux mount namespace, and
-      // hiding one socket does not close other host IPC/service write routes.
-      // Kernel identity, rather than removable WSL environment variables, owns
-      // this decision. The fixed evidence verifier launches no caller command.
-      const protectsArtifacts = work.retiredArtifacts?.length || work.artifactArchives?.length ||
-        (value.dependencies || []).some(dependency => dependency.dependency_type === "blocks");
-      if (protectsArtifacts && onWsl && !isolationException && !evidence && !trustedAction)
-        throw new WorkError("artifact-protection-unavailable",
-          "Protected checks are unavailable on WSL: Windows interop and host IPC escape the Linux read-only filesystem view. No check or cleanup command was launched. Protected Windows ADB and stage6 fixtures cannot run here.");
+      // Reject unavailable protection before reserving the attempt.
+      if (!isolationException && !evidence && !trustedAction) {
+        const upstream = await prerequisites(value).catch(error => {
+          // The reserved pass owns the transition of a stale prerequisite to
+          // blocked; this earlier pass only diagnoses unavailable protection.
+          if (!(error instanceof WorkError) || error.code !== "blocked") throw error;
+          return undefined;
+        });
+        const required = upstream && await liveProtection(value, upstream);
+        if (required?.protectedArtifacts.length && onWsl && evidenceProtection.mode === "isolation")
+          throw new WorkError("artifact-protection-unavailable",
+            "The opted-in executable isolation mode is unavailable on WSL; no check or cleanup was launched.");
+        if (required?.protectedArtifacts.length && evidenceProtection.mode === "archive" &&
+            (!evidenceProtection.archiveRoot || !evidenceProtection.manifest))
+          throw new WorkError("evidence-archive-unavailable",
+            "This check still consumes accepted evidence. Provision a trusted external archive before running commands; no check or cleanup was launched.");
+      }
       let trustedBaseline;
       if (trustedAction?.descriptor.evidenceSeal) {
         try {
@@ -1503,7 +1603,7 @@ export function createWorkTracker({ cwd, actor, binary = "bd", beforeCall, env,
         throw error;
       };
       let upstream, proofPaths, sources, context, historicPaths, sandboxExecutable, allEvidence;
-      let reservedTrustedFiles;
+      let reservedTrustedFiles, archiveProtection, archiveRequest, requiredAtLaunch;
       let sandboxArguments = [];
       try {
         historicPaths = await verifyArtifactArchives(work);
@@ -1548,7 +1648,35 @@ export function createWorkTracker({ cwd, actor, binary = "bd", beforeCall, env,
         if (!trustedAction && work.fixture?.stage === "first-case" &&
             [firstCase.report, ...(firstCase.manifest === undefined ? [] : [firstCase.manifest]), ...firstCase.visualEvidence].some(file => historicPaths.includes(relative(file))))
           throw new WorkError("fixture-evidence", "First-case outputs must be fresh report, manifest and visual destinations.");
-        if (historicPaths.length && !evidence && !trustedAction) {
+        const executable = !evidence && !trustedAction;
+        const required = executable ? await liveProtection((await checkedOwner()).value, upstream) : undefined;
+        requiredAtLaunch = required && [...required.protectedArtifacts].sort();
+        if (required)
+          historicPaths = [...new Set([...historicPaths, ...required.protectedArtifacts])];
+        const protectExecutable = executable && historicPaths.length > 0;
+        if (protectExecutable && evidenceProtection.mode === "archive" && !isolationException) {
+          if (!evidenceProtection.archiveRoot || !evidenceProtection.manifest)
+            throw new WorkError("evidence-archive-unavailable",
+              "This check still consumes accepted evidence. Provision a trusted external archive before running commands; no check or cleanup was launched.");
+          const expectedFiles = await trustedEvidenceFiles(work, required, historicPaths, [],
+            { external: true, includeSources: false });
+          try {
+            archiveRequest = {
+              projectRoot: root, archiveRoot: evidenceProtection.archiveRoot,
+              manifestPath: evidenceProtection.manifest, expectedFiles, coverage: "required-files",
+            };
+            archiveProtection = await verifyEvidenceSeal(archiveRequest);
+          } catch (error) {
+            if (!(error instanceof Error) || error.code !== "evidence-seal") throw error;
+            throw new WorkError("evidence-archive-unavailable",
+              `The required evidence archive could not be verified; no check or cleanup was launched: ${error.message}`,
+              { cause: error });
+          }
+        }
+        if (protectExecutable && (evidenceProtection.mode === "isolation" || isolationException)) {
+          if (onWsl && !isolationException)
+            throw new WorkError("artifact-protection-unavailable",
+              "The opted-in executable isolation mode is unavailable on WSL; no check or cleanup was launched.");
           if (firstCase && firstCase.manifest === undefined && firstCase.observationDirectory === undefined)
             throw new WorkError("fixture-evidence", "Protected first cases require a fresh manifest path or observation output directory.");
           if (process.platform !== "linux")
@@ -1638,6 +1766,11 @@ export function createWorkTracker({ cwd, actor, binary = "bd", beforeCall, env,
         if (isolationException)
           context.phase("filesystem-isolation", "waived", { filesystemIsolation: false,
             receipt: "wsl-fixture-receipt.json" });
+        if (archiveProtection)
+          context.phase("evidence-protection", "sealed-archive", {
+            filesystemIsolation: false, manifestSha256: archiveProtection.manifestSha256,
+            fileCount: archiveProtection.fileCount,
+          });
         if (trustedAction)
           context.phase("filesystem-isolation", "detection-only", {
             filesystemIsolation: false, detectionOnly: true,
@@ -1710,6 +1843,20 @@ export function createWorkTracker({ cwd, actor, binary = "bd", beforeCall, env,
             { cause: error });
         }
       };
+      const verifyLiveCoverage = async () => {
+        if (!requiredAtLaunch) return;
+        const current = await checkedOwner();
+        const currentUpstream = await prerequisites(current.value);
+        const currentProtection = await liveProtection(current.value, currentUpstream);
+        if (!isDeepStrictEqual(upstream.receipts, currentUpstream.receipts) ||
+            !isDeepStrictEqual(requiredAtLaunch, [...currentProtection.protectedArtifacts].sort()) ||
+            (archiveRequest && !isDeepStrictEqual(archiveRequest.expectedFiles,
+              await trustedEvidenceFiles(current.work, currentProtection, historicPaths, [],
+                { external: true, includeSources: false }))))
+          throw new WorkError("evidence-inventory", "Live evidence requirements changed during the check.");
+        if (archiveRequest && (await verifyEvidenceSeal(archiveRequest)).manifestSha256 !== archiveProtection.manifestSha256)
+          throw new WorkError("evidence-archive-unavailable", "The evidence archive changed during the check.");
+      };
       try {
         const commandWhole = Math.floor(context.deadlines.primaryEpochMs - 350);
         if (evidence) {
@@ -1724,12 +1871,15 @@ export function createWorkTracker({ cwd, actor, binary = "bd", beforeCall, env,
             cwd: path.join(root, trustedAction.outputDirectory), label: "trusted-fixture",
             expectedExitCodes: [0], env: trustedEnv,
           });
-        } else await context.runCommand(sandboxExecutable || command,
+        } else {
+          await verifyLiveCoverage();
+          await context.runCommand(sandboxExecutable || command,
           sandboxExecutable ? [...sandboxArguments, command, ...args] : args, { cwd: root, label: "work-check", expectedExitCodes,
           env: { ...process.env, QRCLIP_AGENT_NAME: work.attempt.name,
             QRCLIP_AGENT_SESSION: actor, QRCLIP_AGENT_WORK_ID: id,
             QRCLIP_WORK_CHECK_NONCE: run.nonce, QRCLIP_WORK_CHECK_ATTEMPT: attempt,
             QRCLIP_HARNESS_DEADLINE_EPOCH_MS: String(commandWhole) } });
+        }
         const current = await prerequisites(await issue(id));
         passed = isDeepStrictEqual(upstream.receipts, current.receipts) &&
           JSON.stringify(sources) === JSON.stringify(await fingerprint(proofPaths));
@@ -1755,6 +1905,7 @@ export function createWorkTracker({ cwd, actor, binary = "bd", beforeCall, env,
         }
       } else if (cleanup) {
         try {
+          await verifyLiveCoverage();
           await context.runCommand(sandboxExecutable || cleanup.command,
             sandboxExecutable ? [...sandboxArguments, cleanup.command, ...cleanup.args] : cleanup.args,
             { cwd: root, phase: "cleanup", label: "work-cleanup" });
@@ -1848,8 +1999,9 @@ export function createWorkTracker({ cwd, actor, binary = "bd", beforeCall, env,
         detectionViolations.push({ path: "evidence-seal", reason: "verification-failed" });
       if (passed) {
         try {
+          await verifyLiveCoverage();
           passed = JSON.stringify(sources) === JSON.stringify(await fingerprint(proofPaths));
-          if (isolationException || evidence) {
+          if (isolationException || evidence || archiveProtection) {
             await verifyArtifactArchives(work);
             const current = await prerequisites(await issue(id));
             passed &&= isDeepStrictEqual(upstream.receipts, current.receipts);
@@ -1965,6 +2117,9 @@ export function createWorkTracker({ cwd, actor, binary = "bd", beforeCall, env,
       }).sort(([a], [b]) => a.localeCompare(b)));
       const proof = { attemptId: attempt, checkedBy: actor, paths: recordedPaths, sources: recordedSources, prerequisites: upstream.receipts,
         kind, budgetMs, ...isolation, ...(dedicatedDispatch && { dedicatedDispatch, processEvidence }),
+        ...(archiveProtection && { filesystemIsolation: false, evidenceArchive: {
+          manifestSha256: archiveProtection.manifestSha256, fileCount: archiveProtection.fileCount,
+        } }),
         ...(trustedAction ? { filesystemIsolation: false, detectionOnly: true,
           trustedFixture: trustedActionReceipt } : {}),
         ...(evidence && { retainedEvidence: evidence }),

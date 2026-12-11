@@ -19,11 +19,12 @@ try {
       throw new WorkError("policy", "The user policy path must be absolute.");
     if (operation === "policy") {
       if (json !== undefined) throw new WorkError("input", "Policy inspection takes no arguments.");
-      const { project, level, source, reason, allowWslEvidenceChecks, trustedFixtures } = await evaluateWorkPolicy({
+      const { project, level, source, reason, allowWslEvidenceChecks, trustedFixtures, evidenceProtection } = await evaluateWorkPolicy({
         cwd: process.cwd(), policyPath, binary: "bd",
       });
       console.log(JSON.stringify({ version: 1, project, level, source, reason,
         ...(allowWslEvidenceChecks && { allowWslEvidenceChecks }),
+        ...(evidenceProtection && { evidenceProtection }),
         ...(Object.keys(trustedFixtures ?? {}).length && { trustedFixtures: Object.keys(trustedFixtures).sort() }) }));
     } else {
       if (!commands.has(operation)) throw new WorkError("operation", "Unknown public work operation.");
@@ -38,8 +39,11 @@ try {
         cwd: decision.project,
         actor: process.env.QRCLIP_AGENT_SESSION ?? process.env.PI_SESSION_ID,
         env: decision.binding.env, readBinding: decision.binding,
+        lifecycleArchivePath: decision.lifecycleArchivePath,
+        watcherHint: decision.watcherHint,
         allowWslEvidenceChecks: decision.allowWslEvidenceChecks === true,
         ...(decision.trustedFixtures && { trustedFixtures: decision.trustedFixtures }),
+        evidenceProtection: decision.evidenceProtection,
         beforeCall: () => assertWorkBinding(decision.binding),
       });
       console.log(JSON.stringify(await runWorkCommand(tracker, operation, input)));

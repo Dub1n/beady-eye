@@ -12,12 +12,12 @@ async function fixture(t) {
   const root = await mkdtemp(join(await realpath(tmpdir()), "trusted-fixture-policy-"));
   t.after(() => rm(root, { recursive: true, force: true }));
   const policyPath = join(root, "work-policy.json");
-  const binary = join(root, "where.mjs");
+  const binary = join(root, "context.mjs");
   await writeFile(binary, `#!${process.execPath}
-import { join } from "node:path";
 console.log(JSON.stringify({
-  schema_version: 1, path: process.env.BEADS_DIR,
-  database_path: join(process.cwd(), ".beads", "embeddeddolt")
+  schema_version: 1, bd_version: "1.3.4", beads_dir: process.env.BEADS_DIR,
+  repo_root: process.cwd(), is_redirected: false, backend: "dolt",
+  dolt_mode: "embedded", database: "grove"
 }));`, { mode: 0o700 });
   const setPolicy = policy => writeFile(policyPath, JSON.stringify(policy));
   const store = async project => {

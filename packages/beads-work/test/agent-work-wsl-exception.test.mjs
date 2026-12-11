@@ -139,7 +139,7 @@ test("a project opt-in verifies retained aggregate evidence on WSL without runni
       await assert.rejects(runWorkCommand(enabled, "check", { ...input, ...extra }), { code: "retained-evidence" });
     await assert.rejects(runWorkCommand(enabled, "check", {
       id: input.id, attempt: input.attempt, command, args,
-    }), { code: "artifact-protection-unavailable" });
+    }), { code: "evidence-archive-unavailable" });
     assert.deepEqual(await readFile(f.state), before);
     await assert.rejects(readFile(path.join(f.directory, "aggregate-command-ran")), { code: "ENOENT" });
 
@@ -252,12 +252,12 @@ test("WSL fixture exception rejects invalid scope and actors before reservation"
     await assert.rejects(readFile(path.join(f.directory, ".beads", "checks")), { code: "ENOENT" });
   });
 
-test("ordinary protected first-case checks remain blocked without a trusted grant",
+test("ordinary protected first-case checks require an archive by default on WSL",
   { skip: !onWsl, timeout: 10000 }, async t => {
     const f = await fixture(t);
     const before = await readFile(f.state);
     await assert.rejects(f.check({ wslFixtureException: undefined }),
-      { code: "artifact-protection-unavailable" });
+      { code: "evidence-archive-unavailable" });
     assert.deepEqual(await readFile(f.state), before);
     await assert.rejects(readFile(path.join(f.directory, "reached.txt")), { code: "ENOENT" });
     await assert.rejects(readFile(path.join(f.directory, ".beads", "checks")), { code: "ENOENT" });

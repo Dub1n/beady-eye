@@ -21,8 +21,11 @@ on Linux. See the integration contract for server requirements.
 
 An exact project entry in the trusted policy may set
 `"allowWslEvidenceChecks": true`. This allows only the built-in read-only
-`check` form on WSL. It does not lift the WSL block on protected executable
-checks or cleanup. See the [policy and retained-evidence contract](../../docs/work-integration.md#policy-source-and-precedence).
+`check` form on WSL. It does not change the executable protection mode.
+Executable checks default to a verified sealed external archive when live
+evidence needs protection. Selecting `"evidenceProtection": { "mode": "isolation" }`
+explicitly requires sandbox isolation and refuses covered execution on WSL.
+See the [policy and retained-evidence contract](../../docs/work-integration.md#policy-source-and-precedence).
 
 For executable checks, an exact project may instead approve a **named trusted
 fixture**. Its pinned descriptor defines the command, cleanup and cleanup
