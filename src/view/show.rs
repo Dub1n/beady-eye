@@ -138,7 +138,6 @@ impl Show {
         mentioned: &[Related],
     ) {
         self.layout = Some(layout.clone());
-        self.markers.clear();
         self.journal_facts = forest
             .lines()
             .get(forest.selected_line())
@@ -147,6 +146,7 @@ impl Show {
             .and_then(|key| forest.snapshot().tracker_journals.get(&key.project))
             .map(|journal| crate::tui::journal::detail(journal, &node.id))
             .unwrap_or_default();
+        self.markers.clear();
         for related in related(node, mentioned) {
             if let Some(key) = key_of(forest, related) {
                 if let Some(bead) = forest.snapshot().node(&key) {
@@ -680,6 +680,16 @@ fn said_styled(
             palette::TITLE,
         )]);
         let detail_width = width.saturating_sub(2).max(1);
+        if activity.outdated {
+            rows.extend(
+                markdown::wrapped(
+                    &phrase::notice(&crate::view::Notice::OutdatedAttribution),
+                    detail_width,
+                )
+                .into_iter()
+                .map(indented),
+            );
+        }
         let mut render_facts = |facts: &mut Vec<String>, nickname: Option<&str>| {
             for fact in facts.drain(..) {
                 rows.extend(
@@ -704,11 +714,16 @@ fn said_styled(
                 activity.coordinator_presence
             ),
             format!(
-                "Execution: {:?}; assigned: {}; live agent: {}",
+                "Execution: {:?}; assigned: {} (stored or linked); live agent: {}",
                 node.execution_state(),
                 node.assigned(),
                 node.agent_live()
             ),
+            format!(
+                "Stored Beads assignee: {}",
+                node.assignee.as_deref().unwrap_or("none")
+            ),
+            "Assignment does not establish execution or acceptance".into(),
         ];
         render_facts(&mut facts, activity.worker_nickname.as_deref());
         for (label, value) in [
@@ -801,6 +816,34 @@ fn said_styled(
             }
             facts.extend(worker.evidence.iter().map(|e| format!("  Evidence: {e}")));
             render_facts(&mut facts, None);
+        }
+    } else if let Some(assignee) = node
+        .assignee
+        .as_deref()
+        .filter(|owner| node.agent.is_none() && !owner.trim().is_empty())
+    {
+        rows.push(Vec::new());
+        rows.push(vec![Span::styled(
+            "ASSIGNMENT AND EXECUTION (stored bead status unchanged)",
+            palette::TITLE,
+        )]);
+        let detail_width = width.saturating_sub(2).max(1);
+        let facts = [
+            format!(
+                "Execution: {:?}; assigned: {}; live agent: {}",
+                node.execution_state(),
+                node.assigned(),
+                node.agent_live()
+            ),
+            format!("Stored Beads assignee: {assignee}"),
+            "Assignment does not establish execution or acceptance".into(),
+        ];
+        for fact in facts {
+            rows.extend(
+                markdown::rows(&fact, detail_width)
+                    .into_iter()
+                    .map(indented),
+            );
         }
     }
     match &node.watching {
@@ -1595,9 +1638,9 @@ mod tests {
             coordinator_model: None,
             observed_at: None,
             fresh: Some(true),
+            outdated: false,
             acceptance_ready: false,
             evidence: vec![],
-            outdated: false,
             workers: vec![],
         });
         let mentioned = vec![related(

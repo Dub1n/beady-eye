@@ -108,6 +108,75 @@ fn active_headless_worker_counts_without_an_observer() {
 }
 
 #[test]
+fn stored_assignee_is_assigned_without_runtime_evidence() {
+    use serde_json::json;
+
+    let home = a_home_naming_one_project_settled(
+        "stored-assignee",
+        "[row]\ncompact=true\nshow_ids=false\nascii=true\n",
+    );
+    let tracker = ShimmedTracker::beside(&home);
+    tracker.holds(
+        &json!([{
+            "id":"ark-assigned","title":"Assigned inventory","status":"in_progress",
+            "priority":2,"issue_type":"task","assignee":"Rowan Ash"
+        }])
+        .to_string(),
+    );
+    let result = terminal::bdi_on_pipes(&home)
+        .args(["--all", "--json"])
+        .envs(tracker.environment())
+        .output()
+        .unwrap();
+    assert!(result.status.success(), "{:?}", result.stderr);
+    let snapshot: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
+    let node = &snapshot["trees"][0]["nodes"][0];
+    assert_eq!(node["assigned"], true);
+    assert_eq!(node["agent_live"], false);
+    assert_eq!(node["execution"], "unknown");
+
+    let mut bdi = Driven::bdi_with_arguments(30, 100, home, &["--all"], &tracker.environment());
+    bdi.read_until(ENTER_ALTERNATE_SCREEN, GIVING_UP);
+    let deadline = std::time::Instant::now() + GIVING_UP;
+    let mut height = 31;
+    loop {
+        let mark = bdi.resize(height, 100);
+        let screen = bdi.answer_to(mark, GIVING_UP);
+        let rows = terminal::rows_drawn(&screen);
+        if rows.iter().any(|row| row.contains("Assigned inventory")) {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "assigned row missing from terminal: {rows:?}"
+        );
+        height = if height == 31 { 30 } else { 31 };
+    }
+    let selected = bdi.send(b"/ark-assigned\r");
+    bdi.answer_to(selected, GIVING_UP);
+    let open = bdi.send(b"\r");
+    bdi.answer_to(open, GIVING_UP);
+    let repaint = bdi.resize(32, 100);
+    let screen = bdi.answer_to(repaint, GIVING_UP);
+    assert_eq!(
+        terminal::window_over(&screen).as_deref(),
+        Some("ark-assigned")
+    );
+    let details = terminal::rows_drawn(&screen).join("\n");
+    assert!(
+        details.contains("Stored Beads assignee: Rowan Ash"),
+        "{details}"
+    );
+    assert!(details.contains("assigned: true"), "{details}");
+    assert!(details.contains("Execution: Unknown"), "{details}");
+    assert!(
+        details.contains("does not establish execution or acceptance"),
+        "{details}"
+    );
+    bdi.send(b"\x1bq");
+}
+
+#[test]
 fn compact_native_worker_nickname_is_optional_and_does_not_label_an_aggregate() {
     use serde_json::json;
     use std::fs;
@@ -749,7 +818,7 @@ fn live_native_owners_are_visible_on_beads_and_open_their_linked_details() {
 fn future_observation_draws_idle_headless_worker_and_preserves_detail_identity() {
     let home = a_home_naming_one_project_settled(
         "observed-headless-idle",
-        "[row]\ncompact=true\nshow_ids=false\nascii=true\n",
+        "[tui]\nrefresh_seconds=60\n[row]\ncompact=true\nshow_ids=false\nascii=true\n",
     );
     let tasks = home.join("native-tasks");
     let observations = home.join("observations");
@@ -814,7 +883,13 @@ fn future_observation_draws_idle_headless_worker_and_preserves_detail_identity()
         }])
         .to_string(),
     );
-    let mut bdi = Driven::bdi(32, 120, home, &tracker.environment());
+    let archive = home.join("viewer-audit.jsonl");
+    let mut environment = tracker.environment();
+    environment.push((
+        "BDI_BEADS_LIFECYCLE_ARCHIVE".into(),
+        archive.display().to_string(),
+    ));
+    let mut bdi = Driven::bdi(32, 120, home, &environment);
     bdi.read_until(ENTER_ALTERNATE_SCREEN, GIVING_UP);
     bdi.read_until(b"idle", GIVING_UP);
     let mark = bdi.resize(33, 120);
@@ -852,6 +927,34 @@ fn future_observation_draws_idle_headless_worker_and_preserves_detail_identity()
         text.contains("child-new"),
         "worker session must be individually identifiable: {text}"
     );
+
+    // Publish a single new baseline while the detail is open. It expires
+    // before either ordinary background clock would have noticed it.
+    let calls = tracker.calls();
+    let path = observations.join("frame-test.json");
+    let pending = observations.join("frame-test.next");
+    let mut frame: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    let now = chrono::Utc::now();
+    frame["sequence"] = 2.into();
+    frame["observedAt"] = serde_json::json!(now);
+    frame["expiresAt"] = serde_json::json!(now + chrono::Duration::seconds(3));
+    frame["workers"][0]["observedAt"] = serde_json::json!(now);
+    frame["workers"][0]["presence"] = "live_busy".into();
+    frame["workers"][0]["execution"] = "active".into();
+    std::fs::write(&pending, frame.to_string()).unwrap();
+    std::fs::rename(pending, path).unwrap();
+    bdi.read_until(b"LiveBusy", GIVING_UP);
+    assert_eq!(tracker.calls(), calls, "activity redraw reread the tracker");
+    let claims = std::fs::read_to_string(archive).unwrap();
+    assert!(claims.lines().any(|line| {
+        let claim: serde_json::Value = serde_json::from_str(line).unwrap();
+        claim["kind"] == "viewer-observation"
+            && claim["beadId"] == "ark-future"
+            && claim["childSession"] == "child-new"
+            && claim["observedWorkerExecution"] == "active"
+            && claim["observedWorkerPresence"] == "live_busy"
+    }));
     bdi.send(b"\x1bq");
 }
 
