@@ -250,7 +250,8 @@ impl Walk<'_> {
             Cell::Glyph => {
                 let style = status_style(&row.status);
                 if self.layout.compact || self.layout.ascii {
-                    let marker = row::appearance::marker(&row.status, row.activity.as_ref());
+                    let marker =
+                        row::appearance::marker(&row.status, row.activity.as_ref(), row.superseded);
                     if self.layout.colour_brackets {
                         walked.cell(Span::styled(marker.to_string(), style));
                     } else {

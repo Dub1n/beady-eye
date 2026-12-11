@@ -108,6 +108,7 @@ fn offered(screen: u16) -> u16 {
 /// first motion never reads a window nobody has measured.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct Show {
+    journal_facts: Vec<String>,
     layout: Option<row::Layout>,
     markers: BTreeMap<BeadKey, (Status, Vec<Span<'static>>)>,
     from: usize,
@@ -138,6 +139,14 @@ impl Show {
     ) {
         self.layout = Some(layout.clone());
         self.markers.clear();
+        self.journal_facts = forest
+            .lines()
+            .get(forest.selected_line())
+            .and_then(|line| line.bead())
+            .filter(|key| key.id == node.id)
+            .and_then(|key| forest.snapshot().tracker_journals.get(&key.project))
+            .map(|journal| crate::tui::journal::detail(journal, &node.id))
+            .unwrap_or_default();
         for related in related(node, mentioned) {
             if let Some(key) = key_of(forest, related) {
                 if let Some(bead) = forest.snapshot().node(&key) {
@@ -621,6 +630,21 @@ fn said_styled(
     for dates in dates(node) {
         rows.push(indented(vec![Span::raw(dates)]));
     }
+    if !view.journal_facts.is_empty() {
+        rows.push(Vec::new());
+        rows.push(vec![Span::styled(
+            "RECEIVED TRACKER HISTORY",
+            palette::TITLE,
+        )]);
+        for fact in &view.journal_facts {
+            rows.extend(
+                markdown::rows(fact, width.saturating_sub(2).max(1))
+                    .into_iter()
+                    .map(indented),
+            );
+        }
+        rows.push(Vec::new());
+    }
     if let Some(agent) = &cells.agent {
         rows.push(indented(vec![Span::styled(agent.clone(), palette::AGENT)]));
     }
@@ -981,7 +1005,7 @@ fn detail_marker(
     let style = status_style(status);
     match layout.filter(|layout| layout.compact) {
         Some(layout) => {
-            let marker = row::appearance::marker(status, activity);
+            let marker = row::appearance::marker(status, activity, false);
             if layout.colour_brackets {
                 vec![Span::styled(marker, style)]
             } else {
@@ -1300,6 +1324,7 @@ mod tests {
             fresh: Some(true),
             acceptance_ready: false,
             evidence: vec![],
+            outdated: false,
             workers: vec![],
         });
         let mentioned = vec![related(

@@ -3,8 +3,9 @@ import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { constants } from "node:fs";
 import { lstat, open, readFile, readdir, readlink, realpath, stat } from "node:fs/promises";
-import { basename, delimiter, dirname, isAbsolute, join, relative, sep } from "node:path";
+import { basename, delimiter, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { promisify, TextDecoder } from "node:util";
+import { parseWatcherHint } from "./watcher-change.mjs";
 
 const exec = promisify(execFile);
 const maxBytes = 64 * 1024;
@@ -14,9 +15,10 @@ const levels = new Map(["disabled", "observation", "management", "delegation"]
 const scopes = new Set(["all-local", "selected-directories", "explicit-projects"]);
 const requiredLevels = new Map([
   ["show", "observation"], ["packet", "observation"], ["limits", "observation"],
-  ["observe", "observation"],
+  ["observe", "observation"], ["seal-preflight", "observation"],
   ["create", "management"], ["edit", "management"], ["note", "management"],
   ["check", "management"], ["accept", "management"], ["recover", "management"],
+  ["revalidate", "management"],
   ["begin", "delegation"], ["receipt", "delegation"],
 ]);
 const issuedBindings = new WeakSet();
@@ -121,7 +123,40 @@ async function trustedFixtureEntries(entries, projectRoot) {
   return Object.keys(grants).length ? Object.freeze(grants) : undefined;
 }
 
-async function policyEntries(entries, defaultLevel, allowWslEvidenceChecks = false, allowTrustedFixtures = false) {
+async function evidenceProtectionEntry(value, projectRoot) {
+  if (value === undefined) return Object.freeze({ mode: "archive" });
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    throw new PolicyError("policy", "Use an evidenceProtection object.");
+  }
+  if (value.mode === "isolation" && Object.keys(value).length === 1) {
+    return Object.freeze({ mode: "isolation" });
+  }
+  if (value.mode !== "archive" || Object.keys(value).some(key =>
+    key !== "mode" && key !== "archiveRoot" && key !== "manifest") ||
+      typeof value.archiveRoot !== "string" || !isAbsolute(value.archiveRoot) ||
+      value.archiveRoot.includes("\0") || resolve(value.archiveRoot) !== value.archiveRoot ||
+      typeof value.manifest !== "string" || !isAbsolute(value.manifest) ||
+      value.manifest.includes("\0") || resolve(value.manifest) !== value.manifest) {
+    throw new PolicyError("policy", "Use archive with canonical archiveRoot and manifest paths, or isolation.");
+  }
+  const archiveRoot = await realpath(value.archiveRoot);
+  const manifest = await realpath(value.manifest);
+  const fromProject = relative(projectRoot, archiveRoot);
+  const projectFromArchive = relative(archiveRoot, projectRoot);
+  const fromArchive = relative(archiveRoot, manifest);
+  if (archiveRoot !== value.archiveRoot || !(await stat(archiveRoot)).isDirectory() ||
+      fromProject === "" || !(fromProject === ".." || fromProject.startsWith(".." + sep) || isAbsolute(fromProject)) ||
+      projectFromArchive === "" || !(projectFromArchive === ".." ||
+        projectFromArchive.startsWith(".." + sep) || isAbsolute(projectFromArchive)) ||
+      manifest !== value.manifest || fromArchive === "" || fromArchive === ".." ||
+      fromArchive.startsWith(".." + sep) || isAbsolute(fromArchive) || !(await stat(manifest)).isFile()) {
+    throw new PolicyError("policy", "The evidence archive must be a canonical external directory containing its manifest.");
+  }
+  return Object.freeze({ mode: "archive", archiveRoot, manifest });
+}
+
+async function policyEntries(entries, defaultLevel, allowWslEvidenceChecks = false,
+  allowTrustedFixtures = false, allowEvidenceProtection = false) {
   const byRoot = new Map();
   if (!Array.isArray(entries) || entries.length > 128) {
     throw new PolicyError("policy", "Use an array of up to 128 policy roots per section.");
@@ -130,7 +165,8 @@ async function policyEntries(entries, defaultLevel, allowWslEvidenceChecks = fal
     if (!entry || typeof entry !== "object" || Array.isArray(entry) ||
         Object.keys(entry).some(key => key !== "root" && key !== "level" &&
           !(allowWslEvidenceChecks && key === "allowWslEvidenceChecks") &&
-          !(allowTrustedFixtures && key === "trustedFixtures")) ||
+          !(allowTrustedFixtures && key === "trustedFixtures") &&
+          !(allowEvidenceProtection && key === "evidenceProtection")) ||
         (Object.hasOwn(entry, "allowWslEvidenceChecks") && typeof entry.allowWslEvidenceChecks !== "boolean") ||
         typeof entry.root !== "string" || !isAbsolute(entry.root) || entry.root.includes("\0") ||
         !levels.has(Object.hasOwn(entry, "level") ? entry.level : defaultLevel)) {
@@ -142,11 +178,55 @@ async function policyEntries(entries, defaultLevel, allowWslEvidenceChecks = fal
     }
     const fixtures = allowTrustedFixtures && Object.hasOwn(entry, "trustedFixtures")
       ? await trustedFixtureEntries(entry.trustedFixtures, root) : undefined;
+    const evidenceProtection = allowEvidenceProtection
+      ? await evidenceProtectionEntry(entry.evidenceProtection, root) : undefined;
     byRoot.set(root, { level: Object.hasOwn(entry, "level") ? entry.level : defaultLevel,
       allowWslEvidenceChecks: allowWslEvidenceChecks && entry.allowWslEvidenceChecks === true,
-      ...(fixtures && { trustedFixtures: fixtures }) });
+      ...(fixtures && { trustedFixtures: fixtures }),
+      ...(evidenceProtection && { evidenceProtection }) });
   }
   return byRoot;
+}
+
+async function archiveDestination(policyPath, project) {
+  // Optional diagnostics do not participate in work authorization. Keep this
+  // separate so releases sharing the authorization file can upgrade separately.
+  try {
+    const file = join(await realpath(dirname(policyPath)), "work-archives.json");
+    const { bytes } = await boundedFile(file);
+    const settings = jsonObject(bytes);
+    if (settings.version !== 1 || Object.keys(settings).some(key => key !== "version" && key !== "projects") ||
+        !settings.projects || typeof settings.projects !== "object" || Array.isArray(settings.projects) ||
+        !Object.hasOwn(settings.projects, project)) return undefined;
+    const target = settings.projects[project];
+    if (typeof target !== "string" || !isAbsolute(target) || target.includes("\0") ||
+        Buffer.byteLength(target) >= 4096 || resolve(target) !== target) return undefined;
+    const fromProject = relative(project, target);
+    return fromProject.startsWith(".." + sep) ? target : undefined;
+  } catch (error) {
+    if (!(error instanceof Error)) throw error;
+    return undefined;
+  }
+}
+
+async function watcherHintDestination(policyPath, project) {
+  try {
+    const configured = dirname(resolve(policyPath));
+    const directory = await realpath(configured);
+    if (![configured, directory].every(dir => {
+      const fromProject = relative(project, dir);
+      return fromProject === ".." || fromProject.startsWith(".." + sep);
+    })) return undefined;
+    const { bytes } = await boundedFile(join(directory, "work-watcher-hints.json"));
+    const settings = jsonObject(bytes);
+    if (settings.version !== 1 || Object.keys(settings).length !== 2 ||
+        !settings.projects || typeof settings.projects !== "object" || Array.isArray(settings.projects) ||
+        !Object.hasOwn(settings.projects, project)) return undefined;
+    return parseWatcherHint(project, settings.projects[project], directory);
+  } catch (error) {
+    if (!(error instanceof Error)) throw error;
+    return undefined;
+  }
 }
 
 async function readGrant(policyPath, project) {
@@ -159,7 +239,7 @@ async function readGrant(policyPath, project) {
     throw new PolicyError("policy", "Use a version 1 work policy with a supported scope and default level.");
   }
   const directoryLevels = await policyEntries(directories, defaultLevel);
-  const projectLevels = await policyEntries(projects, undefined, true, true);
+  const projectLevels = await policyEntries(projects, undefined, true, true, true);
   if (projectLevels.has(project)) return { ...projectLevels.get(project), source: "project" };
   if (scope !== "explicit-projects") {
     // Walking parents uses path components and encounters the deepest match first.
@@ -226,7 +306,7 @@ async function storeSnapshot(project) {
     identities[path] = `${key}:${createHash("sha256").update(bytes).digest("hex")}`;
   }
   const route = dolt_mode === "server" ? await serverRoute({ beadsDir, fields, noms }) : null;
-  return { beadsDir, databasePath, identities: Object.freeze(identities), route };
+  return { beadsDir, databasePath, database: dolt_database, identities: Object.freeze(identities), route };
 }
 
 async function serverRoute({ beadsDir, fields, noms }) {
@@ -289,12 +369,18 @@ async function serverGeneration(snapshot, env) {
   return `${pid}:${startTicks}:${inode[1]}`;
 }
 
-async function probe(bd, args) {
+async function probe(bd, args, timeout = 3000) {
   const { binary, cwd, env } = bd;
-  const { stdout } = await exec(binary, ["--sandbox", "--readonly", ...args, "--json"], {
-    cwd, env, timeout: 3000, maxBuffer: maxBytes, killSignal: "SIGKILL", encoding: "buffer",
-  });
-  return stdout;
+  try {
+    const { stdout } = await exec(binary, ["--sandbox", "--readonly", ...args, "--json"], {
+      cwd, env, timeout, maxBuffer: maxBytes, killSignal: "SIGKILL", encoding: "buffer",
+    });
+    return stdout;
+  } catch (error) {
+    if (error?.killed && error.signal === "SIGKILL")
+      throw new PolicyError("store", `Local Beads ${args[0]} probe exceeded its ${timeout} ms deadline.`);
+    throw error;
+  }
 }
 
 async function verifyServer(bd, snapshot) {
@@ -373,12 +459,24 @@ export async function evaluateWorkPolicy({ cwd, policyPath, binary = "bd", reque
           version.commit !== "7ef2fd05eb0cd3bdbde051f93cfc14ccf270cdde") {
         throw new PolicyError("store", "Use the supported Beads 1.3.4 build for a local Dolt server.");
       }
-    }
-    const location = jsonObject(await probe(discovery, ["where"]));
-    if (location.schema_version !== 1 || location.path !== snapshot.beadsDir ||
-        location.database_path !== snapshot.databasePath ||
-        ["error", "redirected_from"].some(key => Object.hasOwn(location, key))) {
-      throw new PolicyError("store", "bd did not report one unredirected local workspace and database.");
+      const location = jsonObject(await probe(discovery, ["where"]));
+      if (location.schema_version !== 1 || location.path !== snapshot.beadsDir ||
+          location.database_path !== snapshot.databasePath ||
+          ["error", "redirected_from"].some(key => Object.hasOwn(location, key))) {
+        throw new PolicyError("store", "bd did not report one unredirected local workspace and database.");
+      }
+    } else {
+      // `where` may open the embedded database to discover an issue prefix.
+      // `context` names the effective route from configuration without that lock.
+      const context = jsonObject(await probe(discovery, ["context"]));
+      if (context.schema_version !== 1 || context.bd_version !== "1.3.4" ||
+          context.backend !== "dolt" || context.dolt_mode !== "embedded" ||
+          context.beads_dir !== snapshot.beadsDir || context.repo_root !== project ||
+          context.is_redirected !== false || context.database !== snapshot.database ||
+          ["error", "server_host", "server_port", "proxied_dir", "data_dir"]
+            .some(key => Object.hasOwn(context, key))) {
+        throw new PolicyError("store", "bd did not report the supported project-local embedded route.");
+      }
     }
     const generation = snapshot.route ? await verifyServer(discovery, snapshot) : null;
     const operationEnv = snapshot.route ? Object.freeze({ ...env,
@@ -407,10 +505,17 @@ export async function evaluateWorkPolicy({ cwd, policyPath, binary = "bd", reque
     const clamped = requestLevel !== undefined && levels.get(requestLevel) < levels.get(grant.level);
     const decisionValue = { project, level: clamped ? requestLevel : grant.level,
       source: clamped ? "request" : grant.source, allowWslEvidenceChecks: grant.allowWslEvidenceChecks === true,
+      evidenceProtection: grant.evidenceProtection ?? Object.freeze({ mode: "archive" }),
     };
     if (grant.trustedFixtures) Object.defineProperty(decisionValue, "trustedFixtures", {
       value: grant.trustedFixtures,
     });
+    const archive = await archiveDestination(policyPath, project);
+    if (archive) Object.defineProperty(decisionValue, "lifecycleArchivePath", { value: archive });
+    if (levels.get(decisionValue.level) >= levels.get("management")) {
+      const hint = await watcherHintDestination(policyPath, project);
+      if (hint) Object.defineProperty(decisionValue, "watcherHint", { value: hint });
+    }
     Object.defineProperty(decisionValue, "binding", { value: binding });
     const decision = Object.freeze(decisionValue);
     issuedDecisions.add(decision);
@@ -421,7 +526,7 @@ export async function evaluateWorkPolicy({ cwd, policyPath, binary = "bd", reque
       boundary: "Cannot resolve the project boundary from the working directory.",
       policy: missing(error) ? "Work policy or a configured root is missing. Check the trusted policy and its roots."
         : "Cannot read a valid bounded work policy. Check its permissions, JSON and roots.",
-      store: "Cannot verify the local Beads store. Check its files and the installed bd where command.",
+      store: "Cannot verify the local Beads store. Check its files and installed bd routing commands.",
     }[source];
     return { project, level: "disabled", source, reason };
   }

@@ -133,6 +133,10 @@ impl From<RunFailure> for OpenFailure {
 /// `Sync` because a collection reads its projects together, each on a thread
 /// of its own, through the one instance it was given.
 pub trait Trackers: Sync {
+    /// A dispatch receipt read separately from the standing tracker snapshot.
+    fn receipt(&self, _project: &Project, _standing: &Bead) -> Option<Value> {
+        None
+    }
     /// The tracker `project` is read from, opened in the environment its
     /// config asks for. Opening can fail — an environment `bdi` could not
     /// produce, a credential command that does not run — and that failure is
@@ -152,9 +156,18 @@ pub trait Trackers: Sync {
     fn watches(&self, _project: &str) -> Option<BTreeMap<String, BTreeSet<String>>> {
         None
     }
+
+    /// Tracker updates already received on this run's watcher connection.
+    /// Does not open a tracker or read a journal.
+    fn journal(&self, _project: &Project) -> crate::collect::watched::Journal {
+        crate::collect::watched::Journal::default()
+    }
 }
 
 impl<T: Trackers + ?Sized> Trackers for &T {
+    fn receipt(&self, project: &Project, standing: &Bead) -> Option<Value> {
+        (**self).receipt(project, standing)
+    }
     fn of(&self, project: &Project) -> Result<Box<dyn Tracker + '_>, OpenFailure> {
         (**self).of(project)
     }
@@ -165,6 +178,10 @@ impl<T: Trackers + ?Sized> Trackers for &T {
 
     fn watches(&self, project: &str) -> Option<BTreeMap<String, BTreeSet<String>>> {
         (**self).watches(project)
+    }
+
+    fn journal(&self, project: &Project) -> crate::collect::watched::Journal {
+        (**self).journal(project)
     }
 }
 

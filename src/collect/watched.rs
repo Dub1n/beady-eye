@@ -9,7 +9,7 @@
 //! never its answer. `docs/design.md`'s *A view reads through the watcher*
 //! has the design.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::io::{BufRead, BufReader, ErrorKind, Write};
 use std::net::Shutdown;
 use std::os::unix::net::UnixStream;
@@ -67,6 +67,11 @@ struct Staying {
 }
 
 impl<O: Trackers> Through<O> {
+    pub fn receipt_wakes(&self) -> mpsc::Receiver<()> {
+        let (tx, rx) = mpsc::sync_channel(1);
+        self.watcher.said().receipt_wake = Some(tx);
+        rx
+    }
     /// Watch each of `projects` on the watcher at `at`, reading through
     /// `otherwise` every project it does not answer for. A watcher that is
     /// not there leaves every project to `otherwise`.
@@ -171,6 +176,52 @@ impl<O> Drop for Through<O> {
 }
 
 impl<O: Trackers> Trackers for Through<O> {
+    fn receipt(&self, project: &Project, standing: &Bead) -> Option<serde_json::Value> {
+        let said = self.watcher.said();
+        if said.bindings.is_empty() {
+            return None;
+        }
+        let told = said.current.get(&project.name)?;
+        if project.database.is_some()
+            || said.around.contains(&project.name)
+            || told.unreachable.is_some()
+            || told.lapsed
+            || told.reach.as_ref()? != &project.reach()
+        {
+            return None;
+        }
+        let (scope, attempt, updated_at, receipt) = said
+            .bindings
+            .get(&(project.name.clone(), standing.id.clone()))?;
+        if scope != &project.path.canonicalize().ok()? {
+            return None;
+        }
+        let current = &told.beads.get(&standing.id)?.bead;
+        for bead in [standing, current] {
+            if let Some(encoded) = bead.metadata.get("qrclipWork") {
+                let work: serde_json::Value = serde_json::from_str(encoded).ok()?;
+                if !work["attempt"].is_null() {
+                    for key in ["id", "coordinator", "mode", "name"] {
+                        if let Some(known) = work["attempt"].get(key) {
+                            if !known.is_null() && known != &attempt[key] {
+                                return None;
+                            }
+                        }
+                    }
+                    work["attempt"]["id"].as_str()?;
+                }
+            }
+            if bead.updated_at? >= *updated_at
+                || bead
+                    .metadata
+                    .get("qrclipDispatch")
+                    .is_some_and(|r| r != "null")
+            {
+                return None;
+            }
+        }
+        Some(serde_json::json!({"attempt":attempt,"receipt":receipt}))
+    }
     fn of(&self, project: &Project) -> Result<Box<dyn Tracker + '_>, OpenFailure> {
         let told = self.watcher.answer_for(&project.name);
         let answered = told.filter(|told| told.reach.as_ref() == Some(&project.reach()));
@@ -190,6 +241,19 @@ impl<O: Trackers> Trackers for Through<O> {
         self.watcher.said().around.clone()
     }
 
+    fn journal(&self, project: &Project) -> Journal {
+        let watcher = self.watcher.said();
+        let mut journal = watcher
+            .received_journal
+            .get(&project.name)
+            .filter(|(source, _)| source == &project.reach())
+            .map(|(_, history)| history.clone())
+            .unwrap_or_default();
+        journal.discontinuous |= watcher.journal_capacity_exceeded;
+        journal.discontinuous |= watcher.interrupted_journals.contains(&project.name);
+        journal
+    }
+
     fn watches(&self, project: &str) -> Option<BTreeMap<String, BTreeSet<String>>> {
         let said = self.watcher.said();
         let answering = said.current.contains_key(project) && !said.around.contains(project);
@@ -198,8 +262,16 @@ impl<O: Trackers> Trackers for Through<O> {
 }
 
 /// What the watcher has said on the connection to it.
+type ReceiptBinding = (PathBuf, serde_json::Value, DateTime<Utc>, serde_json::Value);
+
 #[derive(Default)]
 struct Watcher {
+    receipt_wake: Option<mpsc::SyncSender<()>>,
+    bindings: BTreeMap<(String, String), ReceiptBinding>,
+    interrupted_journals: BTreeSet<String>,
+    journal_capacity_exceeded: bool,
+    pending_journal: BTreeMap<String, Journal>,
+    received_journal: BTreeMap<String, (Reach, Journal)>,
     /// Where watch lines go, for as long as there is a connection. Nothing
     /// once the watcher has gone, wedged or said something this run cannot
     /// read.
@@ -233,6 +305,7 @@ struct Watcher {
 /// One project as the watcher last said it stood.
 #[derive(Debug, Clone, Default)]
 struct Told {
+    lapsed: bool,
     /// Shared with the answer before, and copied only by a line that
     /// changes it.
     beads: Arc<BTreeMap<String, Listed>>,
@@ -262,6 +335,18 @@ struct BeadReadiness {
 #[derive(Deserialize)]
 #[serde(tag = "line", rename_all = "kebab-case")]
 enum Line {
+    ReceiptBinding {
+        project: String,
+        root: PathBuf,
+        id: String,
+        attempt: serde_json::Value,
+        receipt: serde_json::Value,
+        updated_at: Option<DateTime<Utc>>,
+    },
+    Event {
+        project: String,
+        event: serde_json::Value,
+    },
     Bead {
         project: String,
         bd: BeadReadiness,
@@ -273,6 +358,8 @@ enum Line {
     },
     Freshness {
         project: String,
+        events: Option<serde_json::Value>,
+        lapsed: Option<bool>,
         as_of: Option<DateTime<Utc>>,
         tracker: TrackerState,
         protocol: Option<u32>,
@@ -291,6 +378,75 @@ enum Line {
 }
 
 const WATCH_ALL: &str = "watch-all";
+
+/// A bounded suffix in socket order, not a replayable tracker log.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct Journal {
+    // Only sequences received on this connection for this source.
+    recent_sequences: VecDeque<u64>,
+    pub entries: VecDeque<PostImage>,
+    pub lost: usize,
+    pub discontinuous: bool,
+}
+
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+pub struct PostImage {
+    pub seq: u64,
+    pub ts: DateTime<Utc>,
+    pub op: String,
+    pub issue_id: String,
+    pub issue: JournalIssue,
+}
+
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+pub struct JournalIssue {
+    pub id: String,
+    pub title: String,
+    pub status: String,
+    pub assignee: Option<String>,
+    pub updated_at: Option<DateTime<Utc>>,
+    pub issue_type: Option<String>,
+}
+
+impl Journal {
+    fn take(&mut self, event: serde_json::Value) {
+        if !matches!(
+            event["op"].as_str(),
+            Some("create" | "update" | "close" | "reopen")
+        ) {
+            return;
+        }
+        match serde_json::from_value::<PostImage>(event) {
+            Ok(image)
+                if !image.issue_id.is_empty()
+                    && image.issue_id == image.issue.id
+                    && image.issue_id.len() <= 256
+                    && image.issue.title.len() <= 1024
+                    && image.issue.status.len() <= 64
+                    && image.issue.assignee.as_deref().unwrap_or_default().len() <= 256
+                    && image.issue.issue_type.as_deref().unwrap_or_default().len() <= 64 =>
+            {
+                self.push(image);
+            }
+            _ => self.lost = self.lost.saturating_add(1),
+        }
+    }
+
+    fn push(&mut self, image: PostImage) {
+        if self.recent_sequences.contains(&image.seq) {
+            return;
+        }
+        if self.recent_sequences.len() == 128 {
+            self.recent_sequences.pop_front();
+        }
+        self.recent_sequences.push_back(image.seq);
+        if self.entries.len() == 128 {
+            self.entries.pop_front();
+            self.lost = self.lost.saturating_add(1);
+        }
+        self.entries.push_back(image);
+    }
+}
 
 impl Shared {
     fn said(&self) -> MutexGuard<'_, Watcher> {
@@ -394,6 +550,19 @@ impl Watcher {
             return Vec::new();
         }
         self.arriving.clear();
+        self.bindings.clear();
+        for (project, _) in std::mem::take(&mut self.pending_journal) {
+            if self.interrupted_journals.len() < 32 || self.interrupted_journals.contains(&project)
+            {
+                self.interrupted_journals.insert(project);
+            } else {
+                self.journal_capacity_exceeded = true;
+            }
+        }
+        for (_, history) in self.received_journal.values_mut() {
+            history.discontinuous = true;
+            history.recent_sequences.clear();
+        }
         self.refused.clear();
         self.watches.clear();
         let mut changed = std::mem::take(&mut self.around);
@@ -406,17 +575,72 @@ impl Watcher {
     /// taken, which is a watcher this run cannot read.
     fn take(&mut self, line: Line) -> Option<Option<String>> {
         match line {
+            Line::ReceiptBinding {
+                project,
+                root,
+                id,
+                attempt,
+                updated_at,
+                receipt,
+            } => {
+                let key = (project.clone(), id.clone());
+                if !self.asked.contains(&project)
+                    || self.refused.contains(&project)
+                    || (!self.bindings.contains_key(&key) && self.bindings.len() >= 64)
+                {
+                    return Some(None);
+                }
+                let Some(at) = updated_at else {
+                    return Some(None);
+                };
+                if attempt["id"].as_str().is_none()
+                    || receipt["attemptId"] != attempt["id"]
+                    || self
+                        .bindings
+                        .get(&key)
+                        .is_some_and(|(_, _, prior, _)| *prior >= at)
+                {
+                    return Some(None);
+                }
+                self.bindings.insert(key, (root, attempt, at, receipt));
+                if let Some(wake) = &self.receipt_wake {
+                    let _ = wake.try_send(());
+                }
+            }
+            Line::Event { project, event } => {
+                if self.asked.contains(&project) && !self.refused.contains(&project) {
+                    if project.len() > 256
+                        || (!self.pending_journal.contains_key(&project)
+                            && self.pending_journal.len() >= 32)
+                    {
+                        self.journal_capacity_exceeded = true;
+                        return Some(None);
+                    }
+                    self.pending_journal.entry(project).or_default().take(event);
+                }
+            }
             Line::Bead { project, bd, row } => {
                 let bead = Arc::new(bead_of(row).ok()?);
+                let key = (project.clone(), bead.id.clone());
+                if self
+                    .bindings
+                    .get(&key)
+                    .is_some_and(|(_, _, at, _)| bead.updated_at >= Some(*at))
+                {
+                    self.bindings.remove(&key);
+                }
                 let listed = Listed { bead, bd };
                 Arc::make_mut(&mut self.arriving(&project).beads)
                     .insert(listed.bead.id.clone(), listed);
             }
             Line::Gone { project, id } => {
+                self.bindings.remove(&(project.clone(), id.clone()));
                 Arc::make_mut(&mut self.arriving(&project).beads).remove(&id);
             }
             Line::Freshness {
                 project,
+                events,
+                lapsed,
                 as_of,
                 tracker,
                 protocol,
@@ -424,6 +648,45 @@ impl Watcher {
             } => {
                 if protocol != Some(PROTOCOL) {
                     return None;
+                }
+                if lapsed != Some(false)
+                    || events.as_ref().and_then(|v| v.as_str()) != Some("ok")
+                    || !matches!(tracker, TrackerState::Ok)
+                    || as_of.is_none()
+                {
+                    if let Some((_, history)) = self.received_journal.get_mut(&project) {
+                        history.discontinuous = true;
+                        history.recent_sequences.clear();
+                    }
+                }
+                if let Some(batch) = self.pending_journal.remove(&project) {
+                    if let (TrackerState::Ok, Some(source), Some(_), Some("ok"), Some(false)) = (
+                        &tracker,
+                        reach.as_ref(),
+                        as_of,
+                        events.as_ref().and_then(|v| v.as_str()),
+                        lapsed,
+                    ) {
+                        if (self.received_journal.contains_key(&project)
+                            || self.received_journal.len() < 32)
+                            && serde_json::to_vec(source).is_ok_and(|json| json.len() <= 4096)
+                        {
+                            let (previous, history) = self
+                                .received_journal
+                                .entry(project.clone())
+                                .or_insert_with(|| (source.clone(), Journal::default()));
+                            if previous != source {
+                                *previous = source.clone();
+                                *history = Journal::default();
+                            }
+                            history.lost = history.lost.saturating_add(batch.lost);
+                            for entry in batch.entries {
+                                history.push(entry);
+                            }
+                        } else {
+                            self.journal_capacity_exceeded = true;
+                        }
+                    }
                 }
                 let standing = self.current.get(&project).map(|told| (**told).clone());
                 let mut told = match (self.arriving.remove(&project), standing) {
@@ -437,6 +700,7 @@ impl Watcher {
                     }
                 };
                 told.as_of = as_of;
+                told.lapsed = lapsed != Some(false);
                 told.reach = reach;
                 told.unreachable = match tracker {
                     TrackerState::Unreachable(failure) => Some(failure),
@@ -447,6 +711,7 @@ impl Watcher {
             }
             Line::Refused { asked } => {
                 let project = asked.strip_prefix(WATCH_ALL)?.trim();
+                self.pending_journal.remove(project);
                 self.refused.insert(project.to_string());
             }
             Line::Watching {
@@ -811,6 +1076,52 @@ path = "/srv/work/ferry"
         Fakes::default()
             .with("dunwich", Fake::holding(Vec::new()))
             .with("ferry", Fake::holding(Vec::new()))
+    }
+
+    #[test]
+    fn exact_binding_is_not_a_tracker_answer_and_cannot_override_a_different_attempt() {
+        let root = changes::testing::socket_temp_dir();
+        let mut cfg = projects();
+        cfg.projects[0].path = root.clone();
+        let project = &cfg.projects[0];
+        let through = Through::watcher_at(None, ["dunwich"], own_trackers());
+        let row = |attempt: &str, second: u8| {
+            serde_json::json!({
+                "id":"dun-1","title":"Inventory","status":"in_progress",
+                "updated_at":format!("2025-02-01T12:00:{second:02}Z"),
+                "metadata":{"qrclipWork":{"attempt":{"id":attempt}}}
+            })
+        };
+        let standing = bead_of(row("old", 0).as_object().unwrap().clone()).unwrap();
+        let publish = |row: serde_json::Value| {
+            let mut watcher = through.watcher.said();
+            watcher.take(serde_json::from_value(json!({"line":"bead","project":"dunwich","bd":{"ready":false,"blocked_by":[]},"row":row})).unwrap()).unwrap();
+            watcher.take(serde_json::from_value(json!({"line":"freshness","protocol":1,"project":"dunwich","reach":project.reach(),"as_of":"2025-02-01T12:00:00Z","tracker":"ok","lapsed":false})).unwrap()).unwrap();
+        };
+        publish(row("old", 0));
+        let binding = json!({"line":"receipt-binding","project":"dunwich","root":root,"id":"dun-1","attempt":{"id":"old"},"updated_at":"2025-02-01T12:00:02Z","receipt":{"attemptId":"old","taskId":"st_pear"}});
+        through
+            .watcher
+            .said()
+            .take(serde_json::from_value(binding.clone()).unwrap())
+            .unwrap();
+        publish(row("old", 1));
+        assert_eq!(
+            through.receipt(project, &standing).unwrap()["receipt"]["taskId"],
+            "st_pear"
+        );
+        let read = through.of(project).unwrap();
+        assert!(!read.all().unwrap()[0]
+            .metadata
+            .contains_key("qrclipDispatch"));
+        assert!(read.ready().unwrap().is_empty());
+        publish(row("replacement", 3));
+        through
+            .watcher
+            .said()
+            .take(serde_json::from_value(binding).unwrap())
+            .unwrap();
+        assert!(through.receipt(project, &standing).is_none());
     }
 
     fn ids(tracker: &dyn Tracker) -> Vec<String> {
@@ -1929,6 +2240,140 @@ path = "/srv/work/dunwich"
             .fingerprint()
             .expect("an answer offers a fingerprint")
             .expect("and gives it")
+    }
+
+    #[test]
+    fn a_single_freshness_keeps_both_received_updates_apart_from_the_latest_row() {
+        let mut watcher = Watcher::default();
+        watcher.asked.insert("dunwich".into());
+        let update = |seq: u64, title: &str| {
+            json!({"line":"event","project":"dunwich","event":{
+                "seq":seq,"ts":"2026-08-30T11:59:29Z","op":"update","issue_id":"dun-1",
+                "issue":{"id":"dun-1","title":title,"status":"open"}
+            }})
+            .to_string()
+        };
+        let mut row: serde_json::Value =
+            serde_json::from_str(&bead("dunwich", "dun-1", true, &[])).expect("bead frame");
+        row["row"]["title"] = json!("second");
+        let mut end: serde_json::Value =
+            serde_json::from_str(&fresh("dunwich", json!("ok"))).expect("freshness frame");
+        end["events"] = json!("ok");
+        end["lapsed"] = json!(false);
+        let answer = taking(
+            &mut watcher,
+            &[
+                update(21, "first"),
+                update(22, "second"),
+                row.to_string(),
+                end.to_string(),
+            ],
+        );
+        assert_eq!(answer.0.beads["dun-1"].bead.title, "second");
+        let (_, journal) = &watcher.received_journal["dunwich"];
+        assert_eq!(
+            journal
+                .entries
+                .iter()
+                .map(|entry| (entry.seq, entry.issue.title.as_str()))
+                .collect::<Vec<_>>(),
+            [(21, "first"), (22, "second")]
+        );
+    }
+
+    #[test]
+    fn a_lapsed_batch_is_not_released_by_a_later_healthy_freshness() {
+        let mut watcher = Watcher::default();
+        watcher.asked.insert("dunwich".into());
+        let frame = json!({"line":"event","project":"dunwich","event":{
+            "seq":21,"ts":"2026-08-30T11:59:29Z","op":"update","issue_id":"dun-1",
+            "issue":{"id":"dun-1","title":"before the lapse","status":"open"}
+        }});
+        let mut end: serde_json::Value =
+            serde_json::from_str(&fresh("dunwich", json!("ok"))).expect("freshness frame");
+        end["events"] = json!("ok");
+        end["lapsed"] = json!(true);
+        taking(&mut watcher, &[frame.to_string(), end.to_string()]);
+        end["lapsed"] = json!(false);
+        taking(&mut watcher, &[end.to_string()]);
+        assert!(!watcher.received_journal.contains_key("dunwich"));
+    }
+
+    #[test]
+    fn an_interrupted_first_batch_warns_and_sequence_identity_ends_at_disconnect() {
+        let mut watcher = Watcher::default();
+        watcher.asked.insert("dunwich".into());
+        let frame = json!({"line":"event","project":"dunwich","event":{
+            "seq":7,"op":"update","ts":"2026-08-30T11:59:29Z","issue_id":"dun-1",
+            "issue":{"id":"dun-1","title":"inspect the quay","status":"open"}
+        }})
+        .to_string();
+        watcher
+            .take(serde_json::from_str(&frame).expect("event"))
+            .expect("taken");
+        watcher.gone(true);
+        assert!(watcher.interrupted_journals.contains("dunwich"));
+        assert!(watcher.received_journal.is_empty());
+        let mut end: serde_json::Value =
+            serde_json::from_str(&fresh("dunwich", json!("ok"))).expect("freshness");
+        end["events"] = json!("ok");
+        end["lapsed"] = json!(false);
+        let end = end.to_string();
+        taking(&mut watcher, &[frame.clone(), frame.clone(), end.clone()]);
+        taking(&mut watcher, &[frame.clone(), end.clone()]);
+        assert_eq!(watcher.received_journal["dunwich"].1.entries.len(), 1);
+        watcher.gone(true);
+        taking(&mut watcher, &[frame, end]);
+        assert_eq!(watcher.received_journal["dunwich"].1.entries.len(), 2);
+    }
+
+    #[test]
+    fn close_and_open_update_keep_their_reported_operation_and_revision() {
+        let mut journal = Journal::default();
+        for (seq, op, status) in [(40, "close", "closed"), (42, "update", "open")] {
+            journal.take(json!({"seq":seq,"op":op,"ts":"2026-08-30T11:59:59Z",
+                "issue_id":"dun-1","issue":{"id":"dun-1","title":"inspect the quay",
+                    "status":status,"issue_type":"task","updated_at":"2026-08-30T11:59:58Z"}}));
+        }
+        journal.take(json!({"seq":43,"op":"comment","issue_id":"dun-1"}));
+        assert_eq!(journal.lost, 0);
+        let retained: Vec<_> = journal
+            .entries
+            .iter()
+            .map(|entry| {
+                (
+                    entry.op.as_str(),
+                    entry.issue.status.as_str(),
+                    entry.issue.issue_type.as_deref(),
+                    entry.issue.updated_at.map(|revision| revision.to_rfc3339()),
+                )
+            })
+            .collect();
+        let revision = Some("2026-08-30T11:59:58+00:00".to_string());
+        assert_eq!(
+            retained,
+            [
+                ("close", "closed", Some("task"), revision.clone()),
+                ("update", "open", Some("task"), revision),
+            ]
+        );
+    }
+
+    #[test]
+    fn journal_loss_counts_id_mismatch_and_eviction_and_keeps_the_newest_suffix() {
+        let mut journal = Journal::default();
+        let image = |seq: u64, embedded_id: &str| {
+            json!({"seq":seq,"ts":"2026-08-30T11:59:29Z","op":"update","issue_id":"dun-1",
+                "issue":{"id":embedded_id,"title":"sound the channel","status":"open"}})
+        };
+        journal.take(image(1, "dun-10"));
+        for seq in 2..=130 {
+            journal.take(image(seq, "dun-1"));
+        }
+        assert_eq!(journal.lost, 2);
+        assert_eq!(journal.entries.len(), 128);
+        assert_eq!(journal.entries.front().map(|entry| entry.seq), Some(3));
+        assert_eq!(journal.entries.back().map(|entry| entry.seq), Some(130));
     }
 
     fn gone(id: &str) -> String {

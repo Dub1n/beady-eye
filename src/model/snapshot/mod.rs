@@ -442,6 +442,55 @@ pub struct Node {
 }
 
 impl Node {
+    /// Whether Beads records this closed bead as superseded.
+    ///
+    /// The tracker status remains closed; this is a presentation disposition
+    /// read from the guarded work metadata.
+    pub fn superseded(&self) -> bool {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Superseded {
+            reason: String,
+            recorded_at: String,
+            transition_owner: String,
+            attempt: Attempt,
+            replacement: Option<serde_json::Value>,
+        }
+
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Attempt {
+            Id(String),
+            Null(()),
+        }
+
+        #[derive(Deserialize)]
+        struct Work {
+            superseded: Option<Superseded>,
+        }
+
+        self.status.is_closed()
+            && self
+                .metadata
+                .get("qrclipWork")
+                .and_then(|work| serde_json::from_str::<Work>(work).ok())
+                .and_then(|work| work.superseded)
+                .is_some_and(|record| {
+                    let attempt = match record.attempt {
+                        Attempt::Id(id) => Some(id),
+                        Attempt::Null(()) => None,
+                    };
+                    let _ = (
+                        record.reason,
+                        record.recorded_at,
+                        record.transition_owner,
+                        attempt,
+                        record.replacement,
+                    );
+                    true
+                })
+    }
+
     pub fn execution_state(&self) -> crate::collect::omo::ExecutionState {
         self.activity
             .as_ref()
@@ -451,7 +500,11 @@ impl Node {
     }
     pub fn assigned(&self) -> bool {
         !self.status.is_finished()
-            && (self.agent.is_some()
+            && (self
+                .assignee
+                .as_deref()
+                .is_some_and(|assignee| !assignee.is_empty())
+                || self.agent.is_some()
                 || self.activity.as_ref().is_some_and(|a| {
                     a.attempt_id.as_deref().is_some_and(|id| !id.is_empty())
                         && (a.coordinator.is_some()
@@ -745,6 +798,9 @@ pub struct Snapshot {
     /// read them itself. Empty where the watcher answered every project, and
     /// where no watcher was answering.
     pub unanswered_by_the_watcher: Vec<String>,
+    /// Product-received tracker post-images, never projected as current rows.
+    #[serde(skip)]
+    pub tracker_journals: BTreeMap<String, crate::collect::watched::Journal>,
     /// Every tree that was read, in the order it was read, shown or hidden.
     /// `trees` and `hidden_trees` are how the current filter divides this, and
     /// keeping it is what lets `refilter` change the filter without asking the
@@ -759,6 +815,9 @@ pub struct Snapshot {
     pub out_of_focus: BTreeSet<BeadKey>,
     /// Distinct qualified active delegated work outside the current focus.
     pub off_focus_workers: Vec<OffFocusWorker>,
+    /// At least one bead in the collection has display-only native attribution.
+    #[serde(skip)]
+    pub outdated_attribution: bool,
     /// When each configured project's tracker was last read.
     ///
     /// Not `generated_at`, which is when the snapshot was drawn. A refresh
@@ -849,9 +908,11 @@ impl Snapshot {
             conflicts: Vec::new(),
             projects_named_without_git,
             unanswered_by_the_watcher: Vec::new(),
+            tracker_journals: BTreeMap::new(),
             collected: Vec::new(),
             out_of_focus: BTreeSet::new(),
             off_focus_workers: Vec::new(),
+            outdated_attribution: false,
             read_at: BTreeMap::new(),
             speaks_until: BTreeMap::new(),
             projects,

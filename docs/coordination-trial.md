@@ -12,6 +12,82 @@ control workers. A pane sample and a data read happen separately, so they may
 straddle a change. Treat missing, stale, partial and conflicting observations
 as unknown rather than filling gaps by inference.
 
+## Gate a journal-backed trial
+
+Use a disposable checkout and Beads store that the trial is authorized to
+write. Never enable journaling in an existing user tracker as part of this
+check. On the disposable writer checkout, persist the setting with
+`bd config set events-journal true`; an environment override in the invoking
+shell may not reach a hosted writer. Give `bdi watch` and the trial Viewer the
+same explicit config with the canonical checkout path, `events_journal = true`
+for the project, and private, run-specific `[watcher].socket` and
+`[changes].socket` paths. The bdi key enables the reader side only. Do not
+change poll or refresh timing for this gate.
+
+1. Arrange a dedicated, existing disposable canary bead on the intended
+   branch. Bind the native writer to this store and branch, and identify its
+   expected Beads journal actor independently of the canary result. Start the
+   independently pinned `"$BDI" watch --config "$TRIAL_CONFIG"` and wait for
+   its configured socket. Run the following preflight from the source checkout
+   using the actual checkout-based Beads reader and its effective route, with
+   no `BD_EVENTS_JOURNAL` override. All paths must be absolute.
+
+   ```sh
+   python3 tools/work_journal_preflight.py \
+     --bdi "$BDI" --bd "$BD" --socket "$WATCH_SOCK" --tracker "$TRACKER" \
+     --project "$PROJECT" --bead "$CANARY_ID" --actor "$WRITER_ACTOR"
+   ```
+
+2. Keep that process running. Wait for its JSON `stage: "ready"` line, which
+   records the healthy watch header, watch PID, full bead ID, source sequence
+   baseline, and a new exact title. Then use **the writer under trial** to
+   change that one bead's title to the printed value. For the hosted route,
+   invoke native `beads_work edit` with `id` set to the exact canary ID and `title` set to
+   the printed title. Retain its result separately. Do not substitute a shell
+   `bd update` for that call; a direct-CLI canary qualifies only that CLI
+   route. For hosted qualification, start the preflight with
+   `--hosted-receipt "$HOSTED_RECEIPT"` in place of `--actor`, where the
+   absolute receipt path is writable by the native host-side harness. After
+   the edit returns, that harness writes JSON containing `operation: "edit"`,
+   the exact `id` and `title` from `ready`, `tool: "beads_work"`,
+   `writer: "root"` from the independently observed invoking host/session
+   identity, and `journalActor` copied from the resulting source journal
+   update. Do not infer `writer` from the event or tool arguments. The
+   preflight checks the receipt after receiving and corroborating the event.
+   Hosted edits use a generated `omo:edit:<UUID>` journal actor; direct
+   `--actor` mode continues to require its exact actor.
+3. Require exit zero **and** `stage: "passed"` from the same preflight process.
+   The subscribed socket must belong to the selected bdi executable and report
+   a healthy journal-enabled freshness frame for the named checkout. The probe
+   must reach that same connection as an `update` with the requested project,
+   full ID, actor and exact title, followed by the updated bead row and healthy
+   freshness. The direct source tail since the baseline must contain one
+   identical event, including its higher sequence. Hosted mode additionally
+   requires the receipt's exact tool, operation, full ID and title, root
+   writer attribution, and generated journal actor to match that event. A row
+   change alone, another project's event, retention gap, or journal command that exits zero
+   but reports a disabled journal cannot pass. A timeout is a failed
+   qualification, not a reason to retry a completed write or retime the trial.
+4. Before scoring, independently verify the **actual trial Viewer**. Use its
+   pinned binary, the same config and the trial-owned terminal; show the
+   canary and capture its exact displayed title. On Linux, use `ss -xnp` to
+   bind the live Viewer PID's established Unix connection to the configured
+   `"$WATCH_SOCK"` and the preflight's watch PID (match the reciprocal socket
+   inode numbers). Check that the project is not reported as being read by
+   bdi itself. Where practical, verify the disposable Viewer can render the
+   canary without access to `bd` on its effective path, while the watcher
+   still has access. A `--json` read can corroborate the route but does not
+   prove the interactive process is connected; an empty fallback list by
+   itself does not prove a watcher answered either.
+
+The preflight runs only `bd --readonly` queries, starts no writer or watcher,
+sends only the subscription to bdi, and neither takes nor injects reference
+observations. Save its short result separately in the private trial directory.
+The gate is for a small, unpruned Linux checkout journal and one exact, observed
+write on its active replica and branch. It does not prove coverage of any other
+writer or branch, replay history, or qualify worker activity. Changes to the
+trial route, watcher generation, branch, or journal settings invalidate the result.
+
 ## Record a short observation
 
 Use the launcher help to see the supported arguments:
@@ -75,7 +151,14 @@ solely to populate a mapping. A slot allocation is not a successful
 observation: review persisted results for missed, partial and interrupted
 reads.
 
-Run these commands from the source checkout or the root of a
+These independent samples do not fill holes in the Viewer archive. Adjust
+trial timing only when it misses an actual `bdi` observation; if the Viewer
+never collected or projected qualified evidence, investigate the Viewer instead.
+Verify that the source journal is enabled and readable before relying on
+journal-backed coverage. If it is unavailable, report that limit; sampling
+cannot recreate missing transitions.
+
+Run the recorder and sweep commands from the source checkout or the root of a
 [verified local distribution](local-work-distribution.md). The bundle
 contains the tools, not a recording, configuration, or existing run.
 

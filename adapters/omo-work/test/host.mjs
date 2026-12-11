@@ -12,14 +12,17 @@ const schema = "data:text/javascript," + encodeURIComponent(`export const Type =
   String: options => ({ type: "string", ...options })
 };`);
 const entry = new URL("../index.mjs", import.meta.url);
+const coordinatorEntry = new URL("../coordinator.mjs", import.meta.url);
 const resolver = registerHooks({
   resolve(specifier, context, next) {
-    if (specifier === "typebox" && context.parentURL === entry.href)
+    if (specifier === "typebox" && [entry.href, coordinatorEntry.href].includes(context.parentURL))
       return { url: schema, shortCircuit: true };
     return next(specifier, context);
   },
 });
-const { default: load } = await import(entry.href).finally(() => resolver.deregister());
+const { default: load, registerAdapter } = await import(entry.href);
+export const { default: loadCoordinator } = await import(coordinatorEntry.href).finally(() => resolver.deregister());
+export { registerAdapter };
 const fakeBd = fileURLToPath(new URL("./mock-bd.mjs", import.meta.url));
 
 export const actor = "fixture-session-coordinator";

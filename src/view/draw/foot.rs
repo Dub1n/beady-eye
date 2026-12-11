@@ -56,6 +56,11 @@ pub(super) fn notices(snapshot: &Snapshot, standing: &[Notice]) -> Vec<Notice> {
     collected
         .into_iter()
         .chain(
+            snapshot
+                .outdated_attribution
+                .then_some(Notice::OutdatedAttribution),
+        )
+        .chain(
             (!snapshot.off_focus_workers.is_empty()).then_some(Notice::OffFocusActivity(
                 snapshot.off_focus_workers.len(),
                 matches!(
@@ -273,6 +278,16 @@ mod tests {
             Vec::new(),
             "a run that guessed no name was warned about one"
         );
+    }
+
+    #[test]
+    fn retained_attribution_warns_at_the_foot_even_with_no_selected_bead() {
+        let mut snapshot = nothing_to_qualify();
+        snapshot.outdated_attribution = true;
+        assert_eq!(notices(&snapshot, &[]), vec![Notice::OutdatedAttribution]);
+
+        snapshot.outdated_attribution = false;
+        assert!(notices(&snapshot, &[]).is_empty());
     }
 
     /// Two projects guessed is still one remedy — a line in a shell profile —

@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { constants } from "node:fs";
+import { access, mkdir, mkdtemp, readFile, realpath, rm, statfs, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -12,10 +13,32 @@ import { execute, host, launch, result, task } from "./host.mjs";
 const exec = promisify(execFile);
 const sha256 = bytes => createHash("sha256").update(bytes).digest("hex");
 
+async function fixtureTempDir() {
+  if (process.platform === "linux" && !["TMPDIR", "TMP", "TEMP"].some(key => process.env[key])) {
+    // Dolt syncs each schema migration. Keep those real writes off slow disks
+    // for this disposable fixture, without changing its deadlines or durability settings.
+    const sharedMemory = "/dev/shm";
+    try {
+      if ((await statfs(sharedMemory)).type === 0x01021994) { // Linux TMPFS_MAGIC
+        await access(sharedMemory, constants.W_OK | constants.X_OK);
+        return sharedMemory;
+      }
+    } catch (error) {
+      if (!["ENOENT", "ENOTDIR", "EACCES", "EPERM", "EROFS"].includes(error?.code)) throw error;
+    }
+  }
+  return tmpdir();
+}
+
 test("stopped-owner recovery fences delayed receipt writes and callbacks while a replacement earns acceptance",
   { timeout: 60_000 }, async t => {
-    const root = await mkdtemp(join(await realpath(tmpdir()), "bdi-work-replacement-"));
-    t.after(() => rm(root, { recursive: true }));
+    const root = await mkdtemp(join(await realpath(await fixtureTempDir()), "bdi-work-replacement-"));
+    let completed = false;
+    t.after(async () => {
+      if (completed && process.env.BDI_TEST_KEEP_ARTIFACTS !== "1")
+        await rm(root, { recursive: true });
+      else t.diagnostic(`Replacement fixture artifacts retained at ${root}`);
+    });
     const cwd = join(root, "harbor");
     const policyDir = join(root, ".config", "beady-eye");
     await mkdir(policyDir, { recursive: true });
@@ -24,8 +47,14 @@ test("stopped-owner recovery fences delayed receipt writes and callbacks while a
       PATH: process.env.PATH, USER: "fixture", GIT_MASTER: "1", BD_NO_HOOKS: "true",
       BD_DISABLE_METRICS: "1", BEADS_DOLT_AUTO_START: "false", BEADS_DOLT_SHARED_SERVER: "false" };
     await exec("git", ["init", "--quiet"], { cwd, env, timeout: 3000 });
-    await exec("bd", ["--sandbox", "init", "--prefix", "smt", "--stealth",
-      "--skip-agents", "--skip-hooks", "--non-interactive"], { cwd, env, timeout: 15_000 });
+    try {
+      await exec("bd", ["--sandbox", "init", "--prefix", "smt", "--stealth",
+        "--skip-agents", "--skip-hooks", "--non-interactive"], { cwd, env, timeout: 15_000 });
+    } catch (error) {
+      if (!(error instanceof Error)) throw error;
+      throw new Error(`bd init failed (code=${error.code}, signal=${error.signal}, killed=${error.killed}): ` +
+        `${error.message}\n${error.stderr || ""}`, { cause: error });
+    }
     await writeFile(join(policyDir, "work-policy.json"), JSON.stringify({
       version: 1, scope: "explicit-projects", defaultLevel: "disabled",
       projects: [{ root: cwd, level: "delegation" }],
@@ -179,4 +208,5 @@ test("stopped-owner recovery fences delayed receipt writes and callbacks while a
       release.resolve();
       await settled;
     }
+    completed = true;
   });

@@ -53,7 +53,7 @@ test("native batch details publish ordered reservations and distinguish a native
     }
   });
 
-test("a revoked session finishes an admitted receipt and rejects new operations and task admissions",
+test("a revoked session finishes its admitted receipt and a reopened async branch keeps the guard",
   { timeout: 5000 }, async t => {
     const s = await sandbox(t);
     const project = await s.project("harbor");
@@ -74,7 +74,7 @@ test("a revoked session finishes an admitted receipt and rejects new operations 
     assert.equal((await project.issue()).metadata.qrclipDispatch.outcome, "native-admitted");
     assert.equal(h.emit({ type: "session_before_reload" }, ctx), undefined);
     const reopened = host();
-    const continued = reopened.ctx(project.cwd, ctx.sessionManager.getSessionId(), h.entries);
+    const continued = reopened.ctx(project.cwd, ctx.sessionManager.getSessionId(), Promise.resolve(h.entries));
     await launch(reopened, continued);
     const commandCount = (await project.calls()).length;
     for (const [index, newPrompt] of [prompt(secondary, attempt2), "ordinary task"].entries())
@@ -83,6 +83,27 @@ test("a revoked session finishes an admitted receipt and rejects new operations 
     await assert.rejects(execute(h, ctx, "limits"), /requires observation/);
     assert.equal((await project.calls()).length, commandCount);
     assert.equal((await project.issue(secondary)).status, "hooked");
+  });
+
+test("a superseded asynchronous startup cannot replace the new session",
+  { timeout: 5000 }, async t => {
+    const s = await sandbox(t);
+    const project = await s.project("harbor");
+    await s.policy([{ root: project.cwd, level: "delegation" }]);
+    const h = host();
+    const branch = Promise.withResolvers();
+    const old = launch(h, h.ctx(project.cwd, undefined, branch.promise)).then(
+      () => ({ error: null }), error => ({ error }));
+    const next = h.ctx(project.cwd, "replacement-session");
+    try {
+      await launch(h, next);
+    } finally {
+      branch.resolve([]);
+    }
+    assert.ifError((await old).error);
+    assert.deepEqual(h.entries, [{ type: "custom", customType: "qrclip-beads-active",
+      data: { session: "replacement-session" } }]);
+    assert.ok((await h.emit({ type: "before_agent_start" }, next))?.message);
   });
 
 test("a stale native result cannot publish into a different session",

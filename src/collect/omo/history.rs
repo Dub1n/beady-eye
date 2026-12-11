@@ -196,6 +196,7 @@ mod tests {
             coordinator_model: None,
             observed_at: Some(time(n)),
             fresh: Some(true),
+            outdated: false,
             acceptance_ready: false,
             evidence: vec![],
             workers: vec![],

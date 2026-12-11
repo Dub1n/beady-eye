@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import { watch } from "node:fs";
-import { cp, mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from "node:fs/promises";
+import { cp, mkdir, mkdtemp, readFile, readdir, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { pathToFileURL } from "node:url";
+import { bindWorkPolicy } from "../work-policy.mjs";
 
 function observe(directory, predicate) {
   return new Promise((resolve, reject) => {
@@ -60,4 +61,25 @@ process.stdout.write(fs.readFileSync(${JSON.stringify(grant)}));`, { mode: 0o700
   const withdrawn = observe(frames, names => !frame(names));
   await setGrant("disabled");
   await withdrawn;
+});
+
+test("configured observer never invokes its evaluator from outside the canonical checkout", async t => {
+  const root = await mkdtemp(join(await realpath(tmpdir()), "bdi-observer-scope-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const project = join(root, "orchard"), neighbor = join(root, "orchard-neighbor");
+  const log = join(root, "calls"), evaluator = join(root, "evaluator");
+  await Promise.all([mkdir(project), mkdir(neighbor), writeFile(log, "")]);
+  const escape = join(project, "escape");
+  await symlink(neighbor, escape);
+  await writeFile(evaluator, `#!${process.execPath}
+const fs=require("node:fs");
+fs.appendFileSync(${JSON.stringify(log)}, process.cwd()+"\\n");
+console.log(JSON.stringify({version:1,project:${JSON.stringify(project)},level:"observation"}));`,
+    { mode: 0o700 });
+  const policy = await bindWorkPolicy(evaluator, project, project);
+  assert.equal(await policy.permitted(neighbor), false);
+  assert.equal(await policy.permitted(escape), false);
+  assert.equal(await readFile(log, "utf8"), "");
+  assert.equal(await policy.permitted(project), true);
+  assert.equal(await readFile(log, "utf8"), project + "\n");
 });

@@ -77,6 +77,14 @@ Apply the following to **every** proposal:
    scope. Security reports follow SECURITY.md instead of public issues. These
    notes are local preparation, not instructions to automatically publish issues.
 2. **Keep the design discussion distinct from a rule.** Seeking agreement before
+Direct OmO Beads guard v1 is a fork-only explicit launch entry. Any extraction
+depends on the existing OmO work adapter, Beads policy and pinned local
+distribution; it does not change unflagged launches or the coordinator's
+native execution qualifier. See the adapter contract and its callback and
+credential-free native startup fixtures. Consumer approval/readiness wiring
+and native Task execution qualification remain separate; upstream extraction
+and the shared contribution gate have not been completed.
+
    substantial UI or model changes is this plan's recommendation. The contribution
    guide requests an issue; it does not promise acceptance or explicitly require
    approval for every implementation detail. Record the maintainer's actual
@@ -86,6 +94,423 @@ Apply the following to **every** proposal:
    `(project, id)`, retain evidence of failed/unreachable sources and missing
    relations, and keep metadata semantics out of generic model code. Do not add
    tracker writes, agent reporting duties or orchestration merely to draw a view.
+### Guarded writer notification (fork-side)
+
+An opt-in, exact checkout binding lets the guarded writer send the existing
+bare project change hint after a committed mutation, including metadata-only
+updates made by a nested worker. This depends on the optional work policy and
+writer, the native adapter in each writing host, and the existing watcher
+socket. The hint is separate from the archive and does not confer permission
+or stand down polling. An absent, refused or invalid socket does not change
+the write result. No upstream defaults or wire format change.
+
+Focused tests cover the canonical binding, nested writes, and failure to
+deliver a hint. A disposable Beads/Watcher smoke test qualified writes with
+fallback polling disabled. In the held native repeat, all 27 scoped journal
+events matched their source post-images and both actual details panels showed
+review readiness and closure. Brief native activity can still precede delivery
+of the dispatch-bearing tracker row; this is not a live-activity guarantee.
+The broader work suites were not clean: installed `bd init` failed before
+hint use in the nested-store case, and a broad adapter run timed out. Nix
+checks were unavailable. Independent review and the shared readiness gate
+remain required before any extraction.
+
+### OmO asynchronous session startup (fork-side)
+
+Await the host's full session branch before restoring the existing guard
+marker. This accepts both the synchronous and Promise-returning host APIs.
+A newer session or shutdown invalidates a pending startup read. The fix
+depends only on the optional work adapter; it changes no viewer defaults,
+work records, or host settings contract.
+
+The dispatch regressions cover a persisted guard after permission revocation
+and a session replaced while its branch is still loading. Credential-free
+native startup verified the fixed adapter on an async host and a legacy
+synchronous host. Each local replacement pin differed from its predecessor
+only in the adapter session module. The real-tracker replacement fixture now
+uses Linux tmpfs by default when available: Dolt schema initialization was
+timing out while flushing to disk. The existing timeouts and stale-write,
+callback, and acceptance assertions are unchanged. Both platform-default
+selection and an explicit temporary-directory override passed against real
+embedded Dolt. The serial adapter suite passed 98 tests with one
+environment-gated archive test skipped; the parallel run passed the
+replacement case but failed a separate scheduler assertion. Nix checks and
+upstream extraction have not run.
+
+### Read-only ordinary seal preflight (fork-side)
+
+The explicit alternate request `{id,type:"pre-prepare-proposal"}` now observes
+exact eligible open/unassigned ordinary work without creating an attempt or
+approval. It shares the existing observation permission, canonical store route,
+strict read-only commands and production closure resolver. Bindings distinguish
+proposal and active attempt, hash the full observed target revision, and include
+store identities, dependency revisions, generations and effective proof objects.
+Ambiguous or mismatched exact reads refuse. Proposal scope or effective proof
+changes invalidate prior bindings; neither binding is an execution capability.
+Existing `{id,attempt}` callers retain their active ownership requirement; the
+additional binding type and revision fields deliberately change observation
+digests. No stored proof migration or upstream default change is needed.
+
+The expanded invented CLI/registered suite passes all 58 tests, including 28
+new proposal cases. Seventeen existing isolated guard, identifier, fixture policy
+and simulated adapter tests, 12 CLI/policy cases and the default WSL refusal pass.
+Two native CLI/policy cases time out during disposable installed `bd init`, before
+writer execution. The strict closure suite initially refused during a concurrent
+temporary-fixture run and passes when run alone; ancestry checks remain unchanged.
+Cargo formatting, 2,660 library tests (one existing ignored) and all-target Clippy
+pass offline. Nix is unavailable. Suites that launch checks were not run in this
+proposal pass. Extraction retains the dependencies below; independent review,
+contained real read qualification, native-store checks and the shared contribution
+gate remain required before merge. No live connector call or installation ran.
+
+Add observation-level `seal-preflight {id,attempt}` to the existing writer CLI
+and registered tool, reusing production prerequisite/generation/archive resolution
+without changing check admission. The projection includes canonical expected
+objects, role-specific authority, original/generation links, archive mappings,
+file/ancestor identities and an exact attempt/store digest. It refuses incomplete
+coverage without returning partial objects; unknown runner closure and mapping
+stay unavailable and `sealReady` remains false. Descriptions and contents are
+excluded. Extraction depends on ordinary revalidation, existing policy/store
+binding and the optional registered adapter, and preserves old proof records,
+default WSL refusal, privilege boundaries and upstream defaults.
+
+Thirty invented tests exercise the actual CLI and registered surface; 20 existing
+ordinary resolver tests, ten fixture policy tests, three guard/refusal tests and
+12 simulated adapter authorization/dispatch tests pass. One existing policy test
+times out in installed `bd init` on a disposable store before writer execution;
+this is not a native-store qualification. Cargo formatting, 2,660 library tests
+(one existing ignored) and all-target Clippy pass offline. Nix is unavailable.
+Independent review, approved real read scope, native-store verification and the
+shared contribution gate remain merge-readiness work. No upstream submission or
+installed distribution change is implied.
+
+### Ordinary retirement (fork-side)
+
+The guarded writer can cancel or supersede ordinary unverified work using
+normal Beads closure and an exact stopped-owner reservation. Supersession is
+presentation metadata, not a new backend status or accepted proof. Keep
+dependency checks, recovery history and refusal tests with the writer if
+extracting this feature. Extract the Viewer filter independently only with
+the documented metadata contract; no upstream schema change is needed.
+
+### Ordinary accepted-proof revalidation (fork-side)
+
+The public management CLI can append a durable ordinary proof generation from a
+separately prepared, checked and accepted exact-contract item. It records the
+actual checking actor and requires a distinct actual reviewer, preserves the
+original closed proof, and binds dependent preparation to the generation receipt.
+Extraction depends on existing policy binding, source fingerprints, guarded Beads
+transitions and check receipts. Older writers retain their original stale-proof
+refusal. Fixture, governed and specialized proof routes keep their gates. Twenty
+isolated regressions cover success, replay, exact scope/contract, authority,
+prerequisites, publication races, interrupted publication and durable readback;
+26 existing isolated guard/governance/policy tests and the focused capability test
+also pass. Cargo formatting, 2,660 library tests and clippy pass (one existing
+ignored test). Three native CLI/server-policy cases time out in disposable
+`bd init` before writer execution; a standalone initialization also timed out.
+Nix is unavailable. Real publication and native worker admission remain unqualified
+in this session. This stays fork-side until independent review, native-store
+checks and the shared contribution gate are complete; no upstream action is
+implied.
+
+### Opt-in coordinator (fork-side)
+
+The WSL refusal regression first confirms two independent managed leaves are
+ready using the real `bdi coord plan` CLI on an invented tracker transport,
+then invokes the registered coordinator with two single-worker slots. It checks
+that refusal leaves both records unchanged and creates no scheduler or admission
+state. The injected parallel-capacity control also passes; neither test launches
+a native OmO worker. This test-only change depends on the optional coordinator
+and the CLI fixture harness, with no runtime, format or default changes. A
+qualified native execution boundary and production stopped-owner acknowledgement
+remain prerequisites for a positive native scheduling proof.
+
+Export preview ancestry now follows supported Beads 1.3.4 `blocks` propagation
+through nonterminal ownership ancestors, retaining full graph and project/full-ID
+scope. Additive export-only `inherited_readiness` identifies the ancestor and
+blocker, or distinguishes missing/unsupported ancestry and ownership cycles.
+Uncertain leaves are not graph-ready. Direct historical proof blockers and native
+`bd ready` admission retain their contracts; this is partial semantic parity,
+not an official-ready replacement. No tracker migration, cache repair, writer,
+or execution guard changes are required. Extraction depends on the existing
+coordinator graph/export parser, not the optional writer. Existing native node
+serialization is unchanged; old export previews omit the optional field, and
+fresh export preview digests include the new evidence. Invented graph and CLI
+regressions cover ancestor chains, closed/pinned cutoffs and targets, related
+edges, missing/unsupported ancestry, cycles, whole-graph retention and activation
+refusal. All nine graph unit tests and 29 coordinator CLI tests pass, along with
+Cargo formatting and all-target Clippy with warnings denied. Nix is unavailable;
+the full repository runtime suite was not run. Independent review and the shared
+contribution gate remain required for upstream extraction.
+
+Official export compatibility keeps tag validation separate from direct Bead
+JSON decoding so RawValue proof metadata survives tagged issue records. The
+existing typed public Route projection accepts additional worktree/role/sync
+context fields without retaining unknown data or weakening known project,
+store, identity and endpoint checks. Small invented CLI fixtures cover object
+and once-encoded proofs, original-byte digests, offline/native agreement,
+strict tags/memories, route drift and private unknown fields; existing inspection
+activation and governed-writer refusals remain required. Extraction depends on
+the coordinator export/graph parser and its historical proof decoder. Untagged
+inputs, memory handling and activation authority retain their contracts. Local
+validation passes the full Cargo suite (2,930 passed, three existing ignored;
+28 coordinator tests), formatting and both Clippy surfaces. Nix, independent
+review and the shared contribution gate remain upstream merge-readiness work.
+
+The explicit `coord plan --read-export` route uses official Beads 1.3.4 readonly
+exports for fresh server or embedded inspection, separate from local embedded
+activation. It binds matching context and export samples to canonical project,
+route, time and full export byte digest. Server context requires a trimmed
+nonblank host and explicit nonzero port before config/export; embedded context
+retains optional server fields. Invented regressions cover missing, null, blank
+and zero server fields with only the initial context call and zero stdout, plus
+valid server/embedded controls. The adapter refuses configured creator exclusions
+or indeterminate effective configuration, preserves all issue inventory edges
+and offers compact JSON. Official tagged memories are validated as non-graph
+data and discarded without exposing their contents; their bytes remain covered
+by the digest. The previously claimed empty-flag bypass was disproven. No
+credentials parser, command template, writer or activation backend is added. Extraction depends on the
+coordinator plan/graph and bounded process runner; existing offline/native input
+serialization and default behavior remain compatible. Invented CLI cases
+cover effective-config exclusions/uncertainty, tagged-memory validation and
+privacy, completeness, no dispatch or governed start, stale/changed capture,
+project/context mismatch, malformed/duplicate/failed exports and conflicting
+inputs. The original staging run qualified native embedded planning; subsequent
+independent server review rejected creator filtering and memory parsing. The
+earlier corrected private build passed 23 coordinator tests (10 export cases)
+and 2,660 library tests with one existing ignored test. The route-binding rebuild
+passes all 25 coordinator tests (12 export cases), formatting and all-target
+Clippy; 12 independent offline CLI probes also pass. A fresh private fixture copy
+reruns the genuine server checks with that rebuilt binary; Nix remains unavailable.
+A genuine private Dolt server preserves all 26 issues/wisps, 17 issue types,
+10 statuses, four dependency triples and one tagged memory's byte binding.
+Configured creator exclusion refuses; exact rows across all 32 returned
+tables/views remain unchanged around capture and activation refusals. The
+retained correction report records setup failures, exact outcomes and limits.
+Private loopback tests do not qualify deployment authentication. Independent
+review, deployment authentication and concurrent transactional snapshot
+qualification remain merge-readiness work; equal samples establish observation
+consistency, not a transaction or live
+guard/admission proof. Nix and the shared contribution gate remain required
+before any upstream extraction. This is fork-side and changes no viewer default.
+
+The explicit Android source-validation profile extends the existing supervisor
+and dedicated operator entry without a tracker writer or a project path grant.
+It preserves marker/Python defaults and their bounded writer evidence contract.
+Exact operator scope, independent source/Git copies, protected inputs, installed
+assets and separate private offline build/reviewer runtimes are mandatory. Source
+patches/manifests, normal worker exit and distinct build child receipts remain
+separate from source integration, device acceptance and tracker closure. Focused
+Python and Node regressions cover authorization, unsupported commands, aliases,
+protected scope, setup failure retention and consumed admissions. Extraction
+depends on the dedicated supervisor and its unchanged guarded runtime/profile;
+normal exit and Android compile/package evidence do not qualify native queues,
+forced-stop/crash recovery, inference egress isolation or device behavior. This
+remains fork-side; any upstream proposal needs independent platform qualification,
+the shared contribution gate and explicit submission authorization. Five Android
+boundary tests, eight prior Python regressions and 25 focused Node tests pass;
+2,660 library tests pass with one existing ignored, and Cargo formatting/clippy
+pass. Invented and separately authorized private-source Android compile/package
+results are retained only in local evidence. Nix is unavailable. Device/runtime
+acceptance, source integration and tracker closure remain separate readiness work.
+
+The dedicated supervisor also supports an invented source-work contract, building
+on the existing dedicated writer/scheduler path rather than a second launcher.
+It requires independent canonical/staged Git repositories, exact existing staged
+files, protected/dependency refusal targets and the bounded Python unittest
+command. Canonical source/tracker remain read-only; process proof binds the patch
+allowlist and separate reviewer test. Marker mode and native guard defaults stay
+compatible. Extraction depends on the dedicated process/writer evidence contract;
+source scope, alias/remotes refusal, mount and writer-path regressions accompany
+it. Eight Python and 27 focused Node cases pass; one real invented source edit
+passed three unittest cases and independent review, followed by public writer
+acceptance and tracker readback. The writer pins 23 process/source entries under
+its expanded 32-file dedicated-evidence bound, including protected files/tests.
+Actual project ownership, mandatory extension qualification, network controls,
+forced-stop recovery and the shared contribution gate remain separate readiness
+work. No upstream contribution or actual-project integration is authorized.
+
+The separate `tools/qualify-omo-process.py` is an operator-run qualification
+supervisor for explicitly orchestrated fresh dummy work. It stages a dedicated
+OmO print process inside bubblewrap, retains an exclusive durable admission and
+attempt identity, and releases its own project slot only after process exit
+and namespace lifetime EOF. A private unchanged profile preserves configured
+packages; only the fresh assigned directory and private runtime state are
+writable, with a read-only invented project view. Actual file and shell tools
+have a retained one-leaf native qualification, independently reviewed apart
+from the model report. The focused regression covers exclusion and ambiguous
+exit freezing. This depends on Linux user/PID/mount namespaces, bubblewrap,
+Python and operator-provisioned runtime/profile dependencies; it adds no default
+or installed service. The scheduler now exports a separate operator-only dedicated
+path through `tools/qualify-dedicated-tracker.mjs`: explicit private delegation
+policy, exact fresh leaf, writer preparation before launch, per-run consumed
+journals, original receipt reconciliation and independent coordinator acceptance.
+The writer's functional `processEvidence` check pins original evidence files and
+the dedicated dispatch receipt through acceptance. Existing native and ordinary
+checks retain their contracts; no native ownership provider or legacy authority
+is added. One real invented leaf reached durable Beads closure. The failed
+pre-model process and its explicit stopped-owner recovery remain separately
+retained; no attempt was replayed. Focused coverage passes 23 Node tests and two
+Python tests, including stale evidence/dispatch refusal and tracker-HOME/profile
+separation. Host network access remains shared for model inference, forced
+stopping/crash recovery is unqualified, mandatory extension activation is not
+independently instrumented, and the original WSL native Task refusal remains.
+Before any extraction, qualify those missing contracts and complete the shared
+contribution gate, including Nix (unavailable locally). No existing native agent
+inventory or upstream submission is implied.
+
+The separate native admission bridge is also fork-side. Its explicit
+`adapters/omo-work/coordinator.mjs` entry depends on the existing work policy,
+session binding, dispatch guard and writer receipt contract, plus the host's
+supported nested-tool API. It consumes one same-preparing-session ordinary
+dummy attempt and persists one exclusive project intent and compact receipt.
+Uncertain ACKs freeze without another dispatch; exact original receipts can
+reconcile after reload. Existing adapter, viewer and CLI defaults remain
+unchanged. The local distribution includes the optional entry without
+activating it. Invented injected-runtime tests cover durable replay,
+concurrency, receipt identity, cancellation/deadlines, policy/ownership and
+unsupported guards. Local WSL production qualification refuses before launch;
+no live native implementation result is claimed. Extraction still requires a
+qualified native host/schema trial, scheduler/resource and stopped-owner
+contracts if scope grows, and the shared contribution gate on an independently
+reviewed revision. No upstream submission is authorized.
+
+The bounded scheduler slice stays in that same optional extension. It depends
+on the existing CLI collector (schema 3 governance/related projection), public
+writer, grouped dispatch markers and per-assignment bridge journals; there is no
+new orchestration service. Governed preparations persist their scope so native
+dispatch, checks and acceptance recheck moved ownership and newly unfinished
+descendants; a caller cannot omit or replace that prepared scope. Existing
+ungoverned attempts and scalar admission retain their contracts. Configurable
+capacity, canonical assigned paths, explicit shared resources, group/single
+selection and same-activation discovery are tested using the actual dummy CLI
+with injected native execution. Exact per-bead preparation/checks and separate
+acceptance remain mandatory. Crash locks and uncertain preparation, admission,
+checks or stops freeze without automatic replay/release. No production native
+stopped-owner provider exists yet, so positive release is injected-runtime
+qualification only. Before extraction, qualify a supported native execution
+boundary, real task schema/child guard loading and stopped-owner acknowledgements,
+then run the retained native dummy gate and shared contribution checks. WSL
+refusal and all viewer/adapter defaults remain unchanged. Fixture overhead
+counts are measurements of this integration, not model token savings.
+
+Stopped-owner settlement now reuses that scheduler's durable capacity and path/
+resource reservations with a bounded trusted-hook protocol. Extraction depends
+on admission identities, guarded worker receipts or authoritative adoption and
+scheduler journals. It binds exact admission, runtime generation/worker/task,
+call/result and every member attempt; final durable admission fencing and
+stopped descendants are required before release. Defaults still supply no
+provider. Legacy injected stopped proofs lacking this binding refuse inspection
+rather than silently migrating; ordinary dispatch/writer formats are unchanged.
+Invented regressions cover identity conflicts, queued/unknown states, missing
+capability, stale/replayed responses, timeout, reservation retention and reload,
+with actual coordinator entry refusal distinguished from injected transport.
+Native stopping, an explicitly enabled fixed offline job adapter with OS
+isolation, independent review, Nix and the shared contribution gate remain
+merge-readiness work. No native guard exception or upstream action is implied.
+
+Authoritative ownership reconciliation remains part of that fork-only scope.
+It depends on trusted admission metadata through the existing guard/writer,
+durable run/assignment identities and a host-supplied complete runtime inventory
+contract. `singleAuthority` defaults false; ordinary scalar dispatch and prior
+journals keep their contracts. Exact queued/starting/active/stopping adoption,
+causal absence fencing, fresh recovery/reselection and conservative legacy
+in-progress reclaim have invented deterministic coverage, alongside guard,
+writer and scheduler regressions. The new inventory module is in the local
+payload. Extraction requires an immutable native queue admission metadata API,
+complete ordered inventory or durable final receipts, and qualification of a
+whole-runtime execution boundary and stop/quarantine behavior. Authenticated
+session listings and mutable session context alone do not meet that contract.
+No production provider, installed boundary, live implementation proof or upstream
+submission is claimed. The shared contribution gate still applies.
+
+Keep `bdi coord` out of viewer extractions. The independently callable
+inspection loop lives under `src/cli/coord/` and uses Linux run reservation,
+project-local embedded Beads 1.3.4 or offline JSONL for planning, and the
+native OmO print CLI for the tool-free worker. It does not need Herdr or
+modify the work writer. Existing viewer and enforcer interfaces stay
+unchanged. See the [architecture and staged tests](docs/archive/docs/coordinator-architecture.md)
+and the invented `tests/coordinator.rs` CLI cases.
+
+Any upstream proposal needs agreement on a separate, workflow-specific
+command, a portability decision for other trackers/platforms/runtimes, and
+the shared readiness gate below on the extracted revision. Guarded native
+admission, live notification and QA/acceptance automation are separate
+follow-ups, not capabilities of this bounded inspection route.
+
+The fork's invented CLI cases distinguish ordinary closure and successful
+process exit from a matching acceptance record, exercise stale preferences,
+and confirm strict-mode refusal before dispatch. The stable Rust test,
+formatting and Clippy gates pass locally. Nix was unavailable; no upstream
+CI or extracted-revision verification is claimed.
+One real OmO print worker exited successfully with a native terminal event and
+no tool calls on a private disconnected clone with an independently initialized
+tracker and invented issue. The source tracker refused the read-only export,
+so that run did not verify the current source graph.
+
+The next coordinator increment adds preview-only full-tracker inventory,
+compatibility for a single JSON encoding of historical work records, and an
+explicit per-bead allow-list for bounded orchestration. Its independent
+read-only inventory check compares issue IDs and dependency triples against
+source rows on an isolated copy. Synthetic CLI checks cover fan-in and fresh
+admission, no duplicate dispatch, stop, and timeout without running work on
+the copied project. The tool-free route remains separate from guarded work.
+
+Governed reconciliation is a separate opt-in surface. It layers one bounded
+ownership scope and operator-bound principals over the existing work writer.
+It reuses the passive OmO readers for a narrower, positively matched terminal
+case, never the viewer's labels or inferred inactivity. Any extraction would
+need the writer's policy and scope checks, the shared readiness gate below,
+and a real-runtime release qualification trial. The current integration
+uses the public CLI and project writer with an independent embedded tracker,
+invented principals and synthetic activity records, not a live host or user
+tracker. Existing caller behavior is preserved when no governed scope is
+supplied. Before extraction, rerun the protected writer fixtures on native
+Linux; their WSL refusals are intentional and also occur on the unchanged
+writer.
+
+The descendant acceptance correction depends on the governed scope writer and
+coordinator graph projection. It checks every current ownership descendant,
+requires ordinary accepted proof instead of administrative closure, and verifies
+fresh evidence at writer boundaries. Existing ungoverned callers retain their
+contract. Invented scope and writer cases cover traversal bounds, changed
+ownership, missing acceptance, changed receipts and changed sources; the CLI
+fixture adds administrative closure and unfinished grandchildren. A separate CLI regression exercises a definite failed check, worker resubmission
+and parent acceptance without repeating preparation across command restarts;
+an unconfirmed writer call still freezes the submission. Native task admission
+and restart qualification remain independent merge-readiness work.
+
+The next gate correction also depends on that writer. Gate prerequisites use
+bound closed tracker facts, including their target, metadata and closure time,
+while ordinary prerequisites keep their accepted evidence requirement. This
+adds no grant and changes no viewer default or existing ordinary proof format.
+Invented writer regressions cover open/closed gates and changes before dispatch;
+a CLI regression covers expired deferral with unaccepted prerequisites even
+when a tracker ready response suggests admission. Failure artifacts and command
+timings are retained for the real tracker fixtures. A successful fixture with
+synthetic native records does not qualify native scheduling, stop/resume or
+admission replay. Those remain extraction and merge-readiness dependencies;
+Nix and a separately provisioned sealed archive still require their own checks.
+The existing tracker proxy must retain executable mode for symlinked race tests
+to reach the backend; its content and transition assertions stay unchanged.
+The fork now defaults to sealed external evidence archives for executable
+checks; WSL refusal is an explicit isolation mode. Extract policy parsing,
+the complete Beads inventory and live-consumer calculation, and the sealed
+archive verifier together. The verifier protects digest-pinned archive
+copies, not the checkout or a native worker. Preserve the separate
+retained-evidence, trusted-fixture, and explicit isolation contracts. The
+WSL tests exercise shared and last-consumer transitions and a check using
+a real administrator-provisioned seal. A deployment still needs to provision
+its own archive and independently qualify any native execution backend.
+
+For an extraction, carry the operator-facing blocker diagnosis alongside the
+guard. Report the exact policy, live evidence, or tracker prerequisite that
+prevented execution, not a generic WSL failure. Test that a closed last
+consumer releases the requirement and that shared live evidence, unavailable
+archives, and stale prerequisite proofs still refuse the appropriate
+operation. Keep the fork's agent delegation rules in `AGENTS.md`, not in the
+portable writer.
+
 4. **Use upstream terminology and layers.** Reuse Beads/Herdr concepts. If a new
    term is necessary, add it to the terminology table in design.md as coined.
    Keep collection, orchestration/cache, model, rendering and terminal-loop work
@@ -99,6 +524,22 @@ Apply the following to **every** proposal:
 6. **Extract onto fresh upstream.** Reproduce the problem first where applicable.
    Implement only the proposal and any explicitly declared prerequisite. Preserve
    upstream defaults unless a default change was agreed. Exclude fork branding,
+### Retain received Beads journal updates in Viewer details
+
+Extract the watched-client event projection, bounded retention, and selected
+bead detail together. The existing watcher socket protocol is sufficient;
+this requires an enabled journal and matching project route, but no OmO
+adapter, extra tracker reads, or change to the latest snapshot. Keep
+coalesced tracker post-images distinct from current state and native worker
+evidence. Qualify disconnect, duplicate, and loss behavior without relying on
+continuous history before subscription.
+
+Fork verification covered a two-update watcher/PTY regression, both Viewer
+integration suites, and an installed Viewer driven against real disposable
+Beads. Before upstream submission, reproduce the loss in a fresh upstream
+worktree, extract only the generic tracker view behavior with upstream
+defaults intact, and run the shared contribution checks below.
+
    repository URLs, version bumps, source-build plugin packaging, local deployment
    configuration and unrelated formatter/lint churn. Follow upstream's release
    procedure rather than copying the fork's version numbers.
@@ -418,6 +859,11 @@ collection tests in `tests/never_start_bdi/hierarchy.rs`.
 
 ## 7. Optional unfinished/history scope filters
 
+**Counted diagnostics follow-up:** Warning groups use a neutral `(n)` marker
+with the count in the title colour and the fold arrow after the right bracket.
+Extract independently of native evidence and agree on default alignment before
+changing upstream. Retain the invented colour and geometry regressions.
+
 **Priority:** useful independent feature, subject to explicit status and scope policy.
 
 **Tentative title:** `feat(view): add unfinished and history scope filters`
@@ -608,6 +1054,38 @@ live coordinator, explicit join disagreement, shared ownership, terminal removal
 counts, primary preview selection and narrow-width live indicators. Do not infer
 per-bead execution from a coordinator's terminal status. Complete the shared gate.
 
+**Prompt post-admission sample:** A verified guarded admission now triggers
+an immediate authenticated sample, or one coalesced follow-up if the sampler
+is occupied. Extraction depends on the optional adapter's existing admission
+and native identity checks; debounce for ordinary events, periodic cadence,
+freshness and the public frame format are unchanged. All 16 adapter tests
+passed, and a native grandchild produced a qualified active sample in two
+held runs. The Viewer did not display that sample before native completion;
+one later run did not make a committed receipt visible until after completion.
+Any extraction must keep this distinction and pass the shared readiness gate.
+
+**Fork-only exact receipt lookup:** The guarded writer's opt-in `receipt-v1`
+hint and the Watcher's embedded Beads 1.3.4 route are prerequisites, as is the
+Viewer's separate activity-only binding path. Decode `bd show --json` as an
+exact identity, revision and receipt projection: nested issues can carry
+expanded dependency rows that are not `bd list` edges. Ordinary collection,
+fallback, and older socket clients are unchanged. Carry the invented dotted-ID
+PTY test with held collection, expanded dependencies, and refused identity,
+attempt and shape cases. Before extraction, agree on the optional receipt
+contract, verify native depth-two delivery and rendering, and pass the shared
+contribution gate. The PTY test does not qualify native timing.
+
+**Fork-only receipt timing:** The existing private writer and Watcher
+trace opt-ins now report UTC event times and monotonic durations for the
+guarded writer CLI stages, the binding hook, and the Watcher's queue,
+exact lookup and enqueue. Extract only with the receipt hint, exact
+reader and trace privacy boundaries; no wire-format, default, command
+or deadline changes are needed. The writer fixture and Watcher trace
+test cover the allowlisted timing records and existing delivery behavior.
+Compare both wire paths with independent native and Observer evidence
+before claiming a latency or rendering improvement. The coordinator's
+native timing rerun and the shared contribution gate remain separate.
+
 ## 10. Portable missing-program test environments
 
 **Priority:** optional small test-only proposal; low product-diff reduction.
@@ -790,7 +1268,7 @@ or maintenance saving is guaranteed.
 
 Follow-up maintenance: [AGENTS.md](AGENTS.md) requires every completed change to
 update an existing proposal or add an independent candidate here. This catalogue
-now includes the tree/search increment tracked in [INTENDED-CHANGES.md](INTENDED-CHANGES.md).
+now includes the tree/search increment tracked in [INTENDED-CHANGES.md](docs/archive/INTENDED-CHANGES.md#tree-interaction-and-search-follow-up).
 Implementation completion does not waive any upstream reproduction, maintainer
 discussion, extraction, validation or actual CI requirements above.
 
@@ -817,6 +1295,17 @@ the shared contribution gate with invented fixtures.
 
 The fork distinguishes a delegated worker's model from the coordinator's,
 explains unknown execution and shows a bounded history of verified worker
+### Herdr startup project focus
+
+The fork's Herdr launcher opens a project-focused presentation over the
+existing multi-project collection. Backspace (also Shift+Backspace) goes up
+through bead ancestry, out of project focus, and back to all configured
+projects without rereading a different scope. Keep the opt-in launch flag,
+launch-directory discovery, and viewport filter together when extracting
+this proposal. Explicit CLI scopes and the dependency snapshot retain their
+existing contracts. Verify launch and navigation through the draining PTY
+driver before extracting the launcher change.
+
 observations across snapshots. History is process-local and does not reconstruct
 missed events or prove acceptance. Before upstream extraction, agree on a generic
 provider and presentation contract, retain upstream defaults, and isolate the
@@ -866,3 +1355,75 @@ Before upstream contribution, independently verify supported native versions,
 authenticated live operation, provider identity semantics and a safe future
 dispatch-time child binding; complete the shared contribution gate. Existing
 childless receipts and an unavailable host remain explicit limitations.
+The fork's opt-in direct lifecycle test adds a credential-free checkpoint
+through an isolated native OmO session, the production `beads_work` tool,
+an embedded Beads store, and the built viewer. This test is fork-specific
+qualification, not an upstream OmO dependency or a change to provider
+defaults. Preserve assignment, execution, and acceptance as separate
+observations when extracting the viewer contract; qualify the actual native
+child host separately from synthetic callback coverage.
+
+The delegated regression drives the production writer and built viewer against
+real Beads using invented Task callbacks and observer inputs. It checks that a
+wrong-attempt frame cannot supply a worker, that the correct child is active
+without replacing the coordinator, and that a finished child with a passing
+check cannot close the bead; the coordinator must accept. A qualified native
+child run with real observer delivery is still needed before claiming
+end-to-end native compatibility.
+
+The fork additionally recognizes an attempt-bound `reviewReady` object in the
+configured check record. The guarded writer publishes it with the passing
+proof, not as a separate write. The viewer shows review readiness for
+in-progress work without treating it as evidence of worker inactivity.
+Explicit external readiness configuration still overrides the nested
+convention and retains its earlier correlation contract. Keep the
+guarded writer schema fork-local when extracting the generic viewer contract;
+direct and delegated lifecycle tests cover handoff, failure, and closure.
+
+The one-slot `bdi_native_admission` bridge now distinguishes its default
+`guarded` Task dispatch from an explicit `isolated` request. The recorded
+mode follows the durable admission; an old or guarded receipt cannot attest
+to isolation. This is fork-local OmO orchestration, not a viewer capability.
+The live host-backed process probe qualifies the ordinary WSL Task guard;
+the bridge regression exercises the real qualifier and simulated native
+callbacks. This does not qualify an in-process child or isolated execution.
+Scheduler execution qualification remains independent of the one-slot bridge.
+
+Last-known attribution is a display concern and can be extracted separately
+from the fork's optional lifecycle archive. Retention is scoped to the
+project and current attempt and must not restore liveness or acceptance
+readiness. The fork archive compares writer facts and viewer claims without
+treating absent records as affirmative evidence. Keep archive paths opt-in
+and private, and qualify actual consumer child hosts before claiming that
+they use the same archive destination. Hosted Tasks need not preserve the
+root session's environment; fork-local, project-scoped archive settings
+therefore live beside, not inside, the authorization policy. The embedded
+policy pairs the pinned Beads context report with local store identities
+without opening the data store for prefix discovery. Keep both writer
+changes separate from an upstream viewer extraction; the live nested
+observation and archive comparison remain qualification gates. Preserve the
+distinction between the viewer's effective execution claim and an authenticated
+worker observation: a closed bead can display a conflict without discarding the
+underlying worker evidence from the archive.
+
+The fork refreshes its interactive native activity projection against standing
+tracker rows on an observer-specific cadence. Extraction depends on the
+observer's expiring frame contract and the existing no-tracker-read redraw
+path; it does not require the audit archive or change the ordinary pane timer.
+The terminal regression updates an observer frame while tracker rows stay
+unchanged. Agree the cadence and collection cost before upstreaming.
+
+
+### Tracker-stored assignment clarity (proposal 16 follow-up)
+
+The Viewer now counts a nonempty Beads assignee as assignment on unfinished
+work even when no runtime join exists. JSON and detail output keep that stored
+assignment separate from live-agent and execution evidence; assignment does
+not imply acceptance. The regression uses invented tracker data and checks
+both `--json` and the production detail renderer. This is additive in behavior
+with no schema or migration change; preserve finished-work semantics and
+upstream defaults when extracting. Extraction depends on the existing Beads
+assignee field and proposal 16's separation of assignment, execution and
+acceptance. Real Beads reproduction is reported by the coordinator; local Rust
+checks and Nix contribution checks remain pending, as do upstream reproduction,
+independent review and the shared contribution gate.

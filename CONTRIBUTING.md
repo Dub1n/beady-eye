@@ -18,7 +18,7 @@ timer gate at its deadline, and closes a bead gate once the bead it awaits has
 closed. Every other bd
 command line `bdi`
 spells is a read, and `collect/` spells all of them.
-[Reading a tracker is not leaving it alone](docs/design.md#reading-a-tracker-is-not-leaving-it-alone) has the
+[Reading a tracker is not leaving it alone](docs/archive/docs/design.md#reading-a-tracker-is-not-leaving-it-alone) has the
 measurements.
 
 ## What beady-eye owns
@@ -225,15 +225,14 @@ where readers need the change rather than its argument.
   scrollable tree, `draw/` the widgets, `phrase.rs` every word `bdi` shows.
 - `tui/` runs the loop and owns the terminal.
 
-`docs/design.md` is the spec — a starting point rather than gospel, deviated from
-as the project learns. `docs/plans/` holds the implementation plans written
-against it.
+[The documentation overview](docs/README.md) indexes the maintained component
+guides. `docs/plans/` holds the earlier implementation plans.
 
 Four rules the project was designed under, and a change should keep:
 
 - **Terminology comes from beads or herdr.** Don't invent a word where either
   project has the concept. Where both are silent, coin one and add it to the
-  terminology table in `docs/design.md` marked *coined*.
+  owning component guide, marked *coined*.
 - **No coupling to any agent workflow.** `bdi` knows nothing about how agents are
   organised — no roles, orchestration model or skill names. A convention a
   setup encodes in bead metadata is named in config (`[[badges]]`,

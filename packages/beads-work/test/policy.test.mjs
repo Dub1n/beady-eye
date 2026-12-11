@@ -35,22 +35,30 @@ async function fakeStore(cwd) {
   return workspace;
 }
 
-async function wireFixture(t, location = {}) {
+async function wireFixture(t, context = {}) {
   const { root, policyPath, setPolicy } = await sandbox(t);
-  const binary = join(root, "where.mjs");
+  const binary = join(root, "context.mjs");
   const launched = join(root, "probe-ran");
   await writeFile(binary, `#!${process.execPath}
 import { writeFileSync } from "node:fs";
-import { join } from "node:path";
 writeFileSync(${JSON.stringify(launched)}, "launched");
-if (process.argv.slice(2).join(" ") !== "--sandbox --readonly where --json") process.exit(3);
+if (process.argv.slice(2).join(" ") !== "--sandbox --readonly context --json") process.exit(3);
 console.log(JSON.stringify({
-  schema_version: 1, path: process.env.BEADS_DIR,
-  database_path: join(process.cwd(), ".beads", "embeddeddolt"), ...${JSON.stringify(location)}
+  schema_version: 1, bd_version: "1.3.4", beads_dir: process.env.BEADS_DIR,
+  repo_root: process.cwd(), is_redirected: false, backend: "dolt",
+  dolt_mode: "embedded", database: "grove", ...${JSON.stringify(context)}
 }));`, { mode: 0o700 });
   const evaluate = (cwd, requestLevel) => evaluateWorkPolicy({ cwd, policyPath, binary, requestLevel });
   return { root, policyPath, setPolicy, launched, evaluate };
 }
+
+test("embedded policy resolves the exact local store using configuration alone", async t => {
+  const { root, evaluate } = await wireFixture(t);
+  await fakeStore(root);
+  const result = await evaluate(root);
+  assert.equal(result.level, "management", result.reason);
+  assert.equal(result.binding?.project, root);
+});
 
 test("no project markers means no bd process", async t => {
   const { root, launched, evaluate } = await wireFixture(t);
@@ -154,6 +162,71 @@ test("WSL evidence checks require a valid exact project opt-in", async t => {
   assert.equal((await evaluate(exact)).allowWslEvidenceChecks, false);
 });
 
+test("evidence protection defaults to archive and accepts only exact-project archive or isolation", async t => {
+  const { root, setPolicy, evaluate } = await wireFixture(t);
+  const exact = join(root, "orchard");
+  const other = join(root, "other");
+  const archiveRoot = join(root, "private-archive");
+  const manifest = join(archiveRoot, "manifest.json");
+  await Promise.all([fakeStore(exact), fakeStore(other), mkdir(archiveRoot)]);
+  await writeFile(manifest, '{"version":1}');
+  await setPolicy({ ...version1, projects: [{ root: exact, level: "management" }] });
+  assert.deepEqual((await evaluate(exact)).evidenceProtection, { mode: "archive" });
+  assert.deepEqual((await evaluate(other)).evidenceProtection, { mode: "archive" });
+
+  await setPolicy({ ...version1, projects: [
+    { root: exact, level: "management", evidenceProtection: { mode: "isolation" } },
+  ] });
+  assert.deepEqual((await evaluate(exact)).evidenceProtection, { mode: "isolation" });
+
+  await setPolicy({ ...version1, projects: [
+    { root: exact, level: "management", evidenceProtection: { mode: "archive", archiveRoot, manifest } },
+  ] });
+  assert.deepEqual((await evaluate(exact)).evidenceProtection, { mode: "archive", archiveRoot, manifest });
+  assert.deepEqual((await evaluate(other)).evidenceProtection, { mode: "archive" });
+
+  for (const protection of [
+    { mode: "directory" },
+    { mode: "isolation", archiveRoot },
+    { mode: "archive" },
+    { mode: "archive", archiveRoot: "relative", manifest },
+    { mode: "archive", archiveRoot: exact, manifest: join(exact, "manifest.json") },
+    { mode: "archive", archiveRoot, manifest: join(exact, "manifest.json") },
+  ]) {
+    await setPolicy({ ...version1, projects: [
+      { root: exact, level: "management", evidenceProtection: protection },
+    ] });
+    assert.equal((await evaluate(exact)).source, "policy", JSON.stringify(protection));
+  }
+  await setPolicy({ ...version1, directories: [
+    { root: exact, evidenceProtection: { mode: "isolation" } },
+  ] });
+  assert.equal((await evaluate(exact)).source, "policy");
+});
+
+test("only an exact project diagnostics entry passes a private archive destination to the writer", async t => {
+  const { root, evaluate } = await wireFixture(t);
+  const exact = join(root, "orchard");
+  const other = join(root, "other");
+  const lifecycleArchivePath = join(root, "private.jsonl");
+  await fakeStore(exact);
+  await fakeStore(other);
+  const setArchive = target => writeFile(join(root, "work-archives.json"),
+    JSON.stringify({ version: 1, projects: { [exact]: target } }));
+  await setArchive(lifecycleArchivePath);
+  const optedIn = await evaluate(exact);
+  assert.equal(optedIn.level, "management", optedIn.reason);
+  assert.equal(optedIn.lifecycleArchivePath, lifecycleArchivePath);
+  assert.equal(JSON.parse(JSON.stringify(optedIn)).lifecycleArchivePath, undefined);
+  assert.equal((await evaluate(other)).lifecycleArchivePath, undefined);
+  for (const rejected of [join(exact, "tracked.jsonl"), "relative.jsonl"]) {
+    await setArchive(rejected);
+    const result = await evaluate(exact);
+    assert.equal(result.level, "management");
+    assert.equal(result.lifecycleArchivePath, undefined);
+  }
+});
+
 test("cwd and configured aliases use canonical ancestry and duplicate roots deny", async t => {
   const { root, setPolicy, evaluate } = await wireFixture(t);
   const allowed = join(root, "allowed");
@@ -177,6 +250,7 @@ test("a revocation denies new admissions and leaves the captured store binding c
   await fakeStore(root);
   const admitted = await evaluate(root);
   requireWorkCapability(admitted, "prepare", { mode: "direct" });
+  requireWorkCapability(admitted, "revalidate");
   assert.throws(() => requireWorkCapability(admitted, "prepare"), { code: "capability" });
   assert.throws(() => requireWorkCapability(admitted, "receipt"), { code: "capability" });
   assert.throws(() => requireWorkCapability(admitted, "prepare", { mode: "other" }), { code: "operation" });
@@ -186,6 +260,7 @@ test("a revocation denies new admissions and leaves the captured store binding c
   requireWorkCapability(limited, "packet");
   assert.equal(limited.source, "request");
   assert.throws(() => requireWorkCapability(limited, "create"), { code: "capability" });
+  assert.throws(() => requireWorkCapability(limited, "revalidate"), { code: "capability" });
   const delegated = await evaluate(root);
   for (const operation of ["prepare", "begin", "receipt"]) requireWorkCapability(delegated, operation);
   await setPolicy({ ...version1, defaultLevel: "disabled" });
@@ -204,14 +279,19 @@ test("a symlinked workspace is rejected without probing a neighboring store", as
   await assert.rejects(access(launched), missing);
 });
 
-test("an ambiguous bd location reply is rejected with real local paths", async t => {
-  const { root, launched, evaluate } = await wireFixture(t, { redirected_from: "/invented/other/.beads" });
-  await fakeStore(root);
-  const decision = await evaluate(root);
-  await access(launched);
-  assert.equal(decision.source, "store");
-  assert.equal(decision.level, "disabled");
-  assert.equal(decision.binding, undefined);
+test("embedded policy rejects wrong routing even when local store files exist", async t => {
+  for (const context of [
+    { is_redirected: true }, { beads_dir: "/invented/other/.beads" }, { database: "other" },
+    { data_dir: "/invented/other" }, { dolt_mode: "server" }, { bd_version: "1.3.3" },
+  ]) {
+    const { root, launched, evaluate } = await wireFixture(t, context);
+    await fakeStore(root);
+    const decision = await evaluate(root);
+    await access(launched);
+    assert.equal(decision.source, "store", JSON.stringify(context));
+    assert.equal(decision.level, "disabled");
+    assert.equal(decision.binding, undefined);
+  }
 });
 
 test("a same-path whole database replacement invalidates an admitted binding", async t => {

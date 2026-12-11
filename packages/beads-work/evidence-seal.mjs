@@ -179,7 +179,8 @@ async function inspect(paths, projectRoot) {
   });
 }
 
-export async function verifyEvidenceSeal({ projectRoot, manifestPath, archiveRoot, expectedFiles }) {
+export async function verifyEvidenceSeal({ projectRoot, manifestPath, archiveRoot, expectedFiles,
+  coverage = "exact" }) {
   if (process.platform !== "linux") {
     reject("Evidence seals require Linux and the isolated Python inspector.");
   }
@@ -188,6 +189,8 @@ export async function verifyEvidenceSeal({ projectRoot, manifestPath, archiveRoo
   const manifest = canonicalAbsolute(manifestPath, "manifestPath");
   const archive = archiveRoot === undefined ? project : canonicalAbsolute(archiveRoot, "archiveRoot");
   const external = archiveRoot !== undefined;
+  if (coverage !== "exact" && !(coverage === "required-files" && external))
+    reject("Only an external archive may verify a subset of its manifest.");
   const relative = path.relative(project, archive);
   const reverseRelative = path.relative(archive, project);
   if (external && (relative === "" || reverseRelative === "" ||
@@ -300,18 +303,21 @@ export async function verifyEvidenceSeal({ projectRoot, manifestPath, archiveRoo
   }
 
   const manifestEntries = Object.entries(descriptor.files);
-  if (manifestEntries.length !== expected.size) {
+  if (manifestEntries.length > evidenceFileLimit ||
+      (coverage === "exact" && manifestEntries.length !== expected.size)) {
     reject("Evidence manifest must exactly cover expectedFiles.");
   }
   const files = new Map();
   for (const [rawPath, digest] of manifestEntries) {
     const relpath = canonicalRelative(rawPath);
-    if (files.has(relpath) || typeof digest !== "string" || !digestPattern.test(digest) ||
-        expected.get(relpath) !== digest) {
+    if (typeof digest !== "string" || !digestPattern.test(digest) ||
+        (expected.has(relpath) && expected.get(relpath) !== digest) ||
+        (coverage === "exact" && !expected.has(relpath))) {
       reject("Evidence manifest differs from expectedFiles.");
     }
-    files.set(relpath, digest);
+    if (expected.has(relpath)) files.set(relpath, digest);
   }
+  if (files.size !== expected.size) reject("Evidence manifest omits required files.");
   for (const [relpath, expectedDigest] of files) {
     const filePath = path.join(archive, relpath);
     const fact = byPath.get(filePath);

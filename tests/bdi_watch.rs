@@ -125,6 +125,173 @@ fn reads_in_full(tracker: &ShimmedTracker) -> usize {
         .count()
 }
 
+#[test]
+fn nested_receipt_is_delivered_while_the_project_read_is_held() {
+    let home = a_home_naming_one_project_settled(
+        "watch-receipt",
+        "poll=false\n[row]\ncompact=true\nascii=true\n",
+    );
+    let tasks = home.join("tasks");
+    let observations = home.join("observations");
+    for dir in [&tasks, &observations] {
+        std::fs::create_dir(dir).unwrap();
+    }
+    let mut config = std::fs::OpenOptions::new()
+        .append(true)
+        .open(home.join(".config/beady-eye/config.toml"))
+        .unwrap();
+    writeln!(
+        config,
+        "[watcher]\nsocket='{}'\n[omo.arkham]\ntask_directory='{}'\nobservation_directory='{}'",
+        watching_at(&home).display(),
+        tasks.display(),
+        observations.display()
+    )
+    .unwrap();
+    let store = home.join(".beads");
+    let noms = store.join("embeddeddolt/orchard/.dolt/noms");
+    std::fs::create_dir_all(&noms).unwrap();
+    std::fs::write(noms.join("manifest"), "invented").unwrap();
+    let tracker = ShimmedTracker::beside(&home);
+    let attempt = "12345678-1234-4321-abcd-123456789abc";
+    let id = "ark-pear.2.1";
+    let mut row = json!({"id":id,"title":"Inventory","status":"in_progress","updated_at":"2025-01-10T12:00:00Z","metadata":{"qrclipWork":{"attempt":{"id":attempt,"mode":"delegate","coordinator":"owner-a"}}}});
+    tracker.holds(&json!([row]).to_string());
+    tracker.answers_with("context --json", &json!({"schema_version":1,"bd_version":"1.3.4","backend":"dolt","dolt_mode":"embedded","beads_dir":store,"repo_root":home,"database":"orchard","is_redirected":false}).to_string());
+    row["updated_at"] = json!("2025-01-10T12:00:01Z");
+    row["metadata"]["qrclipDispatch"] = json!({"attemptId":attempt,"taskId":"st_pear","toolCallId":"call-a","outcome":"native-admitted"});
+    row["title"] = json!("Not a snapshot title");
+    row["dependencies"] = json!([{"id":"ark-pear.2","title":"Fruit survey","status":"open","dependency_type":"parent-child"}]);
+    let show = format!("show {id} --json");
+    tracker.answers_with(&show, &json!([row]).to_string());
+    let trace = home.join("receipt-trace.jsonl");
+    let watcher = Watcher(Some(
+        bdi_watch(&home, &tracker)
+            .arg("--trace-receipts")
+            .stderr(std::fs::File::create(&trace).unwrap())
+            .spawn()
+            .unwrap(),
+    ));
+    let at = watching_at(&home);
+    until(|| at.exists(), "watch socket");
+    let mut client = Consumer::connected_to(&at);
+    client.sends("watch-all arkham").hears_an_answer();
+    let archive = home.join("viewer-audit.jsonl");
+    let mut env = tracker.environment();
+    env.push((
+        "BDI_BEADS_LIFECYCLE_ARCHIVE".into(),
+        archive.display().to_string(),
+    ));
+    let mut view = Driven::bdi_with_arguments(32, 120, home.clone(), &["--all"], &env);
+    view.read_until(ENTER_ALTERNATE_SCREEN, THE_SCREEN_GIVING_UP);
+    view.read_until(b"Inventory", THE_SCREEN_GIVING_UP);
+    tracker.hang_on(READ_IN_FULL);
+    Producer::connected_to(&at).says("arkham");
+    tracker.wait_until_holding(GIVING_UP);
+    let now = chrono::Utc::now();
+    let created = "2025-01-10T12:00:00Z";
+    let mut native = json!({"task_id":"st_pear","created_at":created,"updated_at":now,"status":"running","parent_session_id":"owner-a","child_session_id":"child-a","nickname":"Juniper"});
+    std::fs::write(tasks.join("st_pear.json"), native.to_string()).unwrap();
+    std::fs::write(observations.join("frame-test.json"),json!({"version":1,"scope":{"project":"arkham","taskDirectory":tasks},"epoch":"epoch-a","sequence":1,"observedAt":now,"expiresAt":now+chrono::Duration::seconds(3),"admissions":[{"bead":id,"attempt":attempt,"toolCall":"call-a","task":"st_pear","parent":"owner-a","created":created,"initialChild":null,"invalid":false}],"workers":[{"task":"st_pear","parent":"owner-a","created":created,"child":"child-a","session":"child-a","identity":"host:instance-a:child-a","model":"invented/gpt-6-luna","presence":"live_busy","execution":"active","source":"authenticated-host-baseline","observedAt":now}]}).to_string()).unwrap();
+    let mut writer = Consumer::connected_to(&at);
+    let request = format!("receipt-v1 {}", json!(["arkham", home, id, attempt]));
+    let reasons = || {
+        std::fs::read_to_string(&trace)
+            .unwrap()
+            .lines()
+            .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+            .filter(|record| record["id"] == id)
+            .filter_map(|record| record["reason"].as_str().map(str::to_owned))
+            .filter(|reason| !matches!(reason.as_str(), "intake" | "lookup-queued" | "exact-read"))
+            .collect::<Vec<_>>()
+    };
+    writer.sends(&request);
+    until(|| !reasons().is_empty(), "fast receipt lookup outcome");
+    assert_eq!(reasons(), ["binding-enqueued"]);
+    let binding = client.hears().unwrap();
+    assert_eq!(binding["line"], "receipt-binding");
+    assert_eq!(binding["id"], id);
+    assert_eq!(binding["receipt"]["taskId"], "st_pear");
+    assert!(binding.get("bd").is_none());
+    assert!(binding.get("row").is_none());
+    view.read_until(b"Juniper", THE_SCREEN_GIVING_UP);
+    let observed = |execution: &str| {
+        std::fs::read_to_string(&archive)
+            .unwrap_or_default()
+            .lines()
+            .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+            .any(|claim| {
+                claim["beadId"] == id
+                    && claim["taskId"] == "st_pear"
+                    && claim["observedWorkerExecution"] == execution
+                    && claim["trackerUpdatedAt"] == "2025-01-10T12:00:00Z"
+            })
+    };
+    until(
+        || observed("active"),
+        "active authenticated binding over unchanged standing row",
+    );
+    native["status"] = json!("completed");
+    std::fs::write(tasks.join("st_pear.json"), native.to_string()).unwrap();
+    until(
+        || observed("inactive"),
+        "terminal native task overrides the active frame",
+    );
+    for (path, bad, refusal) in [
+        ("/id", json!("ark-pear.2"), "row-id"),
+        (
+            "/metadata/qrclipWork/attempt/id",
+            json!("different"),
+            "work-attempt",
+        ),
+        (
+            "/metadata/qrclipDispatch/attemptId",
+            json!("different"),
+            "dispatch-attempt",
+        ),
+        ("/metadata/qrclipDispatch", json!([1]), "dispatch-metadata"),
+        ("/updated_at", json!({"invalid":true}), "show-json"),
+    ] {
+        let before = reasons().len();
+        let mut invalid = row.clone();
+        *invalid.pointer_mut(path).unwrap() = bad;
+        tracker.answers_with(&show, &json!([invalid]).to_string());
+        writer.sends(&request);
+        until(|| reasons().len() > before, "invalid lookup outcome");
+        assert_eq!(reasons()[before], refusal, "{path}");
+    }
+    for (invalid, refusal) in [
+        (json!([row, row]), "row-count"),
+        (
+            json!([[id, row["updated_at"], row["metadata"]]]),
+            "show-json",
+        ),
+    ] {
+        let before = reasons().len();
+        tracker.answers_with(&show, &invalid.to_string());
+        writer.sends(&request);
+        until(|| reasons().len() > before, "invalid response outcome");
+        assert_eq!(reasons()[before], refusal);
+    }
+    // The next binding on the same subscription must come from the valid
+    // control, not any of the earlier refused reads.
+    row["updated_at"] = json!("2025-01-10T12:00:02Z");
+    tracker.answers_with(&show, &json!([row]).to_string());
+    writer.sends(&request);
+    assert_eq!(
+        client.hears().unwrap()["updated_at"],
+        "2025-01-10T12:00:02Z"
+    );
+    let hang = tracker
+        .environment()
+        .into_iter()
+        .find(|(key, _)| key == "BDI_SHIM_BD_HANGS_WHILE")
+        .unwrap()
+        .1;
+    std::fs::remove_file(hang).unwrap();
+    drop(watcher);
+}
+
 fn until(holds: impl Fn() -> bool, awaited: &str) {
     let giving_up = Instant::now() + GIVING_UP;
     while !holds() {
@@ -459,6 +626,98 @@ fn a_home_with_a_watcher_configured(named: &str) -> (PathBuf, ShimmedTracker) {
     let tracker = ShimmedTracker::beside(&home);
     tracker.holds(THE_DESCRIBED_SUBTREE);
     (home, tracker)
+}
+
+#[test]
+fn a_view_retains_two_journal_updates_that_one_tracker_read_closes() {
+    let (home, tracker) = a_home_with_a_watcher_configured("watched-journal-history");
+    let config = home.join(".config/beady-eye/config.toml");
+    let text = std::fs::read_to_string(&config).expect("fixture config");
+    std::fs::write(
+        &config,
+        text.replace(NOT_POLLED, "poll = false\nevents_journal = true\n"),
+    )
+    .expect("fixture config is writable");
+    tracker.answers_with(THE_JOURNAL_SINCE_IT_STARTED, "");
+    let watcher = watching_in(&home, &tracker);
+    let mut view = Driven::bdi(64, 140, home.clone(), &tracker.environment());
+    view.read_until(ENTER_ALTERNATE_SCREEN, THE_SCREEN_GIVING_UP);
+    view.send(SHOW_EVERY_TREE);
+    view.read_until(b"dun-0tp", THE_SCREEN_GIVING_UP);
+
+    let mut final_row = Value::Null;
+    let latest = the_described_subtree_with(|rows| {
+        let row = rows
+            .iter_mut()
+            .find(|row| row["id"] == "dun-0tp")
+            .expect("root");
+        row["title"] = json!("FinalSounding");
+        final_row = row.clone();
+    });
+    let mut records = String::new();
+    for (seq, title) in [(1, "FirstSounding"), (2, "FinalSounding")] {
+        let mut issue = final_row.clone();
+        issue["title"] = json!(title);
+        records.push_str(
+            &json!({"seq":seq,"ts":"2026-08-30T12:00:00Z","op":"update",
+            "issue_id":"dun-0tp","issue":issue,"actor":"keeper"})
+            .to_string(),
+        );
+        records.push('\n');
+    }
+    tracker.answers_with(THE_JOURNAL_SINCE_IT_STARTED, &records);
+    the_tracker_now_holds(&home, &tracker, &latest);
+    let deadline = Instant::now() + GIVING_UP;
+    let mut height = 63;
+    loop {
+        let mark = view.resize(height, 140);
+        let tree = view.answer_to(mark, THE_SCREEN_GIVING_UP);
+        if terminal::rows_drawn(&tree)
+            .iter()
+            .any(|row| row.contains("FinalSounding"))
+        {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "current row never showed FinalSounding"
+        );
+        height = if height == 63 { 64 } else { 63 };
+    }
+    let open = view.send(b"gj ");
+    view.answer_to(open, THE_SCREEN_GIVING_UP);
+    let redraw = view.resize(65, 140);
+    let detail = view.answer_to(redraw, THE_SCREEN_GIVING_UP);
+    assert_eq!(terminal::window_over(&detail).as_deref(), Some("dun-0tp"));
+    let rows = terminal::rows_drawn(&detail);
+    let header = rows
+        .iter()
+        .position(|row| row.contains("RECEIVED TRACKER HISTORY"))
+        .expect("focused tracker history section");
+    let rows = &rows[header + 1..];
+    assert_eq!(
+        rows.iter()
+            .filter(|row| row.contains("FirstSounding"))
+            .count(),
+        1
+    );
+    assert_eq!(
+        rows.iter()
+            .filter(|row| row.contains("FinalSounding"))
+            .count(),
+        1
+    );
+    let first = rows
+        .iter()
+        .position(|row| row.contains("FirstSounding"))
+        .expect("the first journal post-image appears in details");
+    assert!(
+        rows[first + 1..]
+            .iter()
+            .any(|row| row.contains("FinalSounding")),
+        "the second post-image follows the first in the same detail frame"
+    );
+    stopped(watcher);
 }
 
 /// A watcher started in `home`, once it has answered for its first read of

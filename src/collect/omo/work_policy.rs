@@ -12,8 +12,9 @@ use std::time::{Duration, Instant};
 use std::{env, thread};
 
 const MAX_REPLY_BYTES: usize = 4096;
-// The work CLI allows up to three seconds for its local store probe.
-const POLICY_TIMEOUT: Duration = Duration::from_secs(4);
+// Allow the evaluator to finish the embedded-store location probe (10 s)
+// and return its binding decision, without an unbounded viewer wait.
+const POLICY_TIMEOUT: Duration = Duration::from_secs(12);
 
 #[derive(Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -37,12 +38,18 @@ pub(crate) enum WorkPolicy {
     Allowed {
         config: Box<OmoConfig>,
         evidence: String,
+        root: PathBuf,
+    },
+    Unavailable {
+        root: PathBuf,
+        evidence: String,
     },
     Denied(String),
 }
 
 impl WorkPolicy {
-    /// No executable means legacy passive reading. A configured failure is a denial.
+    /// No executable means legacy passive reading. Only a transient evaluator
+    /// failure permits displaying previously confirmed, non-live attribution.
     pub(crate) fn inspect(
         config: &OmoConfig,
         project: &Project,
@@ -57,26 +64,34 @@ impl WorkPolicy {
     pub(crate) fn reader_config(&self) -> Option<&OmoConfig> {
         match self {
             Self::Allowed { config, .. } => Some(config),
+            Self::Unavailable { .. } | Self::Denied(_) => None,
+        }
+    }
+
+    pub(crate) fn root(&self) -> Option<&Path> {
+        match self {
+            Self::Allowed { root, .. } | Self::Unavailable { root, .. } => Some(root),
             Self::Denied(_) => None,
         }
     }
 
     pub(crate) fn add_evidence(&self, inputs: &[BeadInput], batch: &mut ActivityBatch) {
-        match self {
+        let evidence = match self {
             Self::Allowed { evidence, .. } => {
                 for activity in batch.activities.values_mut() {
                     activity.evidence.push(evidence.clone());
                 }
+                return;
             }
-            Self::Denied(evidence) => {
-                for input in inputs {
-                    let mut activity = empty_activity(input);
-                    activity.evidence.push(evidence.clone());
-                    batch
-                        .activities
-                        .insert((input.project.clone(), input.bead_id.clone()), activity);
-                }
-            }
+            Self::Unavailable { evidence, .. } | Self::Denied(evidence) => evidence,
+        };
+        for input in inputs {
+            batch
+                .activities
+                .entry((input.project.clone(), input.bead_id.clone()))
+                .or_insert_with(|| empty_activity(input))
+                .evidence
+                .push(evidence.clone());
         }
     }
 }
@@ -104,9 +119,17 @@ fn evaluate(
         .path
         .canonicalize()
         .context("cannot resolve project root")?;
-    let executable = configured
-        .canonicalize()
-        .context("cannot resolve executable")?;
+    let executable = match configured.canonicalize() {
+        Ok(executable) => executable,
+        Err(error) => {
+            return Ok(WorkPolicy::Unavailable {
+                root,
+                evidence: format!(
+                    "Work policy: evaluator unavailable: cannot resolve executable: {error}"
+                ),
+            });
+        }
+    };
     let parent = configured
         .parent()
         .context("executable has no parent directory")?
@@ -123,7 +146,15 @@ fn evaluate(
         "configure an installed executable outside the viewed checkouts"
     );
 
-    let reply = policy_reply(&executable, &root)?;
+    let reply = match policy_reply(&executable, &root) {
+        Ok(reply) => reply,
+        Err(error) => {
+            return Ok(WorkPolicy::Unavailable {
+                root,
+                evidence: format!("Work policy: evaluator unavailable: {error:#}"),
+            });
+        }
+    };
     ensure!(reply.version == 1, "unsupported evaluator response version");
     let source = display_field(&reply.source);
     ensure!(
@@ -171,6 +202,7 @@ fn evaluate(
             ..config.clone()
         }),
         evidence,
+        root,
     })
 }
 
@@ -182,18 +214,12 @@ fn display_field(text: &str) -> String {
 }
 
 fn policy_reply(executable: &Path, project: &Path) -> anyhow::Result<Reply> {
-    use anyhow::{bail, ensure, Context};
-
-    // Nonblocking reads keep the deadline even if a descendant holds stdout.
-    let (mut stdout, writer) = UnixStream::pair().context("cannot open evaluator output")?;
-    stdout
-        .set_nonblocking(true)
-        .context("cannot bound evaluator reads")?;
-    let deadline = Instant::now() + POLICY_TIMEOUT;
+    use anyhow::Context;
     let path = env::var_os("PATH").unwrap_or_else(|| "/usr/bin:/bin".into());
     let path = env::join_paths(env::split_paths(&path).filter(|dir| dir.is_absolute()))
         .context("cannot construct evaluator search path")?;
-    let mut child = Command::new(executable)
+    let mut command = Command::new(executable);
+    command
         .arg("policy")
         .current_dir(project)
         .env_clear()
@@ -216,26 +242,42 @@ fn policy_reply(executable: &Path, project: &Path) -> anyhow::Result<Reply> {
             } else {
                 path
             },
-        )
+        );
+    let output = bounded_output(command, Instant::now() + POLICY_TIMEOUT, MAX_REPLY_BYTES)?;
+    serde_json::from_slice(&output).context("invalid evaluator response")
+}
+
+pub(crate) fn bounded_output(
+    mut command: Command,
+    deadline: Instant,
+    limit: usize,
+) -> anyhow::Result<Vec<u8>> {
+    use anyhow::{bail, ensure, Context};
+    // Nonblocking reads keep the deadline even if a descendant holds stdout.
+    let (mut stdout, writer) = UnixStream::pair().context("cannot open command output")?;
+    stdout.set_nonblocking(true)?;
+    let mut child = command
         .stdin(Stdio::null())
         .stderr(Stdio::null())
         .stdout(Stdio::from(OwnedFd::from(writer)))
         .spawn()
         .context("cannot start evaluator")?;
+    // Command retains its Stdio handles for reuse. Only the child may keep
+    // the writing end while we wait for EOF.
+    drop(command);
 
-    let mut output = Vec::with_capacity(MAX_REPLY_BYTES + 1);
+    let mut output = Vec::new();
     let result = (|| -> anyhow::Result<()> {
         loop {
             ensure!(Instant::now() < deadline, "evaluator timed out");
-            let mut bounded =
-                (&mut stdout).take(u64::try_from(MAX_REPLY_BYTES + 1 - output.len())?);
+            let mut bounded = (&mut stdout).take(u64::try_from(limit + 1 - output.len())?);
             let eof = match bounded.read_to_end(&mut output) {
                 Ok(_) => true,
                 Err(error) if error.kind() == io::ErrorKind::WouldBlock => false,
                 Err(error) => return Err(error).context("cannot read evaluator output"),
             };
             ensure!(
-                output.len() <= MAX_REPLY_BYTES,
+                output.len() <= limit,
                 "evaluator output exceeded the byte limit"
             );
             if let Some(status) = child
@@ -264,5 +306,5 @@ fn policy_reply(executable: &Path, project: &Path) -> anyhow::Result<Reply> {
         }
         return Err(error);
     }
-    serde_json::from_slice(&output).context("invalid evaluator response")
+    Ok(output)
 }

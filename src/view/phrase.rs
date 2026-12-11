@@ -96,6 +96,7 @@ fn redacted(failure: &TrackerFailure) -> &'static str {
 /// they can no longer see, or how stale what they are looking at may be.
 pub fn notice(notice: &Notice) -> String {
     match notice {
+        Notice::OutdatedAttribution => "Ownership outdated · showing last known attribution".into(),
         Notice::OffFocusActivity(count, direct) => {
             let key = if *direct {
                 "v Activity"
@@ -157,6 +158,7 @@ pub fn notice(notice: &Notice) -> String {
 /// what the fact costs the reader.
 pub fn brief_notice(notice: &Notice) -> String {
     match notice {
+        Notice::OutdatedAttribution => "Ownership outdated".into(),
         Notice::OffFocusActivity(count, direct) => {
             let key = if *direct {
                 "v Activity"

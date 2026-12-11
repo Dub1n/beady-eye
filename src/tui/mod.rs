@@ -24,6 +24,7 @@ mod fixtures;
 
 mod clipboard;
 mod drive;
+pub(crate) mod journal;
 mod keys;
 mod leaving;
 mod reload;
@@ -54,12 +55,13 @@ pub struct Hearing {
     /// Each project the watcher has answered for, or can no longer answer
     /// for.
     pub from_the_watcher: Receiver<Heard>,
+    pub receipt_wakes: Receiver<()>,
     /// Where each thing a writer says on the inbound channel is passed on
     /// to, since what the watcher holds is what the view reads.
     pub passing_on: PassingOn,
 }
 
-use drive::{drive, View};
+use drive::{drive_with_pane_interval, pane_interval, View};
 use screen::{Drawing, Screen};
 use wire::wire;
 
@@ -164,7 +166,7 @@ pub fn run(
     }
     screen.collecting(outstanding.awaited());
 
-    drive(
+    drive_with_pane_interval(
         &mut screen,
         &events,
         &ask,
@@ -172,5 +174,6 @@ pub fn run(
         Reading::of(armed, reported).unread(armed_unread(&arms, cfg)),
         &arms,
         reload,
+        pane_interval(cfg),
     )
 }

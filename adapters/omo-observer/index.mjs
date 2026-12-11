@@ -74,7 +74,7 @@ function ownWorker(ctx,activeRun,identity,life){
 export default async function install(pi){
   let directory=process.env.BDI_OBSERVER_DIRECTORY,taskDirectory=process.env.BDI_TASK_DIRECTORY,project=process.env.BDI_PROJECT;
   let privateVersion=process.env.BDI_OMO_PRIVATE_VERSION,projectDirectory=null;
-  let workPolicyExecutable;
+  let workPolicyExecutable,rpcKeyDirectory;
   // Host launches filter arbitrary variables. The installed user settings
   // take precedence so environment-only observation cannot override policy.
   const settingsFile=join(dirname(fileURLToPath(import.meta.url)),'settings.json');
@@ -85,8 +85,10 @@ export default async function install(pi){
   });
   if(configured!==missing){
     if(!configured||typeof configured!=='object'||Array.isArray(configured))return;
-    ({directory,taskDirectory,project,privateVersion,projectDirectory,workPolicyExecutable}=configured);
+    ({directory,taskDirectory,project,privateVersion,projectDirectory,workPolicyExecutable,rpcKeyDirectory}=configured);
     if(typeof projectDirectory!=='string'||!isAbsolute(projectDirectory))return;
+    if(rpcKeyDirectory!==undefined&&(typeof rpcKeyDirectory!=='string'||!isAbsolute(rpcKeyDirectory)||
+       resolve(rpcKeyDirectory)!==rpcKeyDirectory))return;
   }
   if(typeof directory!=='string'||typeof taskDirectory!=='string'||!isAbsolute(directory)||!isAbsolute(taskDirectory)||!bounded(project))return;
   let workPolicy;
@@ -100,30 +102,37 @@ export default async function install(pi){
   }
   const scope={project,taskDirectory:resolve(taskDirectory)},epoch=randomUUID(),h=hub();
   h.users++;
-  const state={ctx:null,activeRun:null,admissions:new Map(),sequence:0,busy:false,dirty:false,stopped:false,loaded:false,cursor:{active:0,idle:0},baselines:new Map(),pending:0,session:null};
+  const state={ctx:null,activeRun:null,admissions:new Map(),sequence:0,busy:false,admissionSamplePending:false,stopped:false,loaded:null,cursor:{active:0,idle:0},baselines:new Map(),pending:0,session:null};
   const name=`frame-${process.pid}-${epoch}.json`;
   const sameSession=(ctx,session)=>!state.stopped&&state.ctx?.cwd===ctx.cwd&&state.session===session;
   let life=null;
   lifetime().then(x=>{life=x;}).catch(()=>{});
-  const keyRoot=process.env.OMO_AGENT_DIR?join(process.env.OMO_AGENT_DIR,'rpc/keys'):null;
+  const agentDirectory=process.env.OMO_AGENT_DIR||process.env.OMO_CODING_AGENT_DIR;
+  const keyRoot=rpcKeyDirectory??(agentDirectory&&isAbsolute(agentDirectory)?join(agentDirectory,'rpc/keys'):null);
   const persistName=parent=>'admission-'+createHash('sha256').update(JSON.stringify([scope,parent])).digest('hex')+'.json';
-  async function save(){
-    if(!state.ctx)return;
-    await atomic(directory,persistName(state.ctx.sessionManager.getSessionId()),{version:1,scope,parent:state.ctx.sessionManager.getSessionId(),admissions:[...state.admissions.values()]});
+  let saved=Promise.resolve();
+  function save(){
+    const parent=state.session;
+    const admissions=[...state.admissions.values()].map(a=>({...a}));
+    // Samples and wakes share the same atomic cache path and revocation history.
+    const write=saved.then(()=>atomic(directory,persistName(parent),{version:1,scope,parent,admissions}));
+    saved=write.catch(()=>{/* A failed write does not block subsequent saves. */});
+    return write;
   }
-  async function load(){
-    if(state.loaded||!state.ctx)return;state.loaded=true;
-    const parent=state.ctx.sessionManager.getSessionId();
-    try{
-      const old=await json(join(directory,persistName(parent)));
+  function load(){
+    if(state.loaded)return state.loaded;
+    const parent=state.session;
+    const loading=saved.then(()=>json(join(directory,persistName(parent)))).then(old=>{
+      if(state.loaded!==loading||state.stopped)return;
       if(old.version!==1||JSON.stringify(old.scope)!==JSON.stringify(scope)||old.parent!==parent||!Array.isArray(old.admissions)||old.admissions.length>CAP)return;
       for(const a of old.admissions)if(safe(a.task)&&a.parent===parent&&safe(a.bead)&&safe(a.attempt)&&bounded(a.created)&&bounded(a.toolCall)&&
         (a.runEpoch===undefined||a.runEpoch===null||(Number.isSafeInteger(a.runEpoch)&&a.runEpoch>=0)))state.admissions.set(JSON.stringify([a.bead,a.attempt,a.task]),a);
-    }catch{/* A missing cache is expected for future assignments. */}
+    }).catch(()=>{/* A missing cache is expected for future assignments. */});
+    return state.loaded=loading;
   }
   async function sample(){
-    if(!state.ctx)return;
-    if(state.stopped||state.busy){state.dirty=true;return;}state.busy=true;state.dirty=false;
+    if(!state.ctx||state.stopped||state.busy)return;
+    state.busy=true;
     try{
       const context=state.ctx,session=state.session;
       if(workPolicy&&(!await workPolicy.permitted(context.cwd)||!sameSession(context,session))){
@@ -132,6 +141,7 @@ export default async function install(pi){
         return;
       }
       await load();
+      if(!sameSession(context,session))return;
       if(privateVersion==='5.1.69')installTap(globalThis[BARREL]?.module?.AgentSession,h);
       const workers=[];
       // At most 128 exact admitted task files, no directory or session enumeration.
@@ -179,10 +189,14 @@ export default async function install(pi){
       if(state.ctx&&life){const w=ownWorker(state.ctx,state.activeRun,`process:${life.pid}:${life.startTicks}:${epoch}`,life);if(w)workers.unshift(w);}
       await atomic(directory,name,{version:1,scope,epoch,sequence:++state.sequence,observedAt:new Date().toISOString(),expiresAt:new Date(Date.now()+TTL).toISOString(),admissions:list,workers:workers.slice(0,CAP),coverage:'guarded-future-assignments; sampled-current-state; preview-not-attached'});
     }catch{/* Previous frame expires; errors are never relabelled as live. */}
-    finally{state.busy=false;if(state.stopped)await remove(directory,name);}
+    finally{
+      state.busy=false;
+      if(state.stopped)await remove(directory,name);
+      else if(state.admissionSamplePending){state.admissionSamplePending=false;void sample();}
+    }
   }
   let wakeTimer=null;
-  const wake=()=>{if(state.stopped)return;state.dirty=true;if(!wakeTimer)wakeTimer=setTimeout(()=>{wakeTimer=null;void sample();},250);};
+  const wake=()=>{if(state.stopped)return;if(!wakeTimer)wakeTimer=setTimeout(()=>{wakeTimer=null;void sample();},250);};
   const taskListener=e=>{if(e?.name==='omo.task.updated'){
     // Late completion events cannot demote a currently active task. Positive
     // hints trigger a read; only the native file may demote a scheduling hint.
@@ -195,26 +209,26 @@ export default async function install(pi){
   const unsubscribeTask=pi.events.on('senpi:extension-rpc-event',taskListener);
   for(const event of ['session_start','agent_start','agent_end','model_select'])pi.on(event,(_e,ctx)=>{
     if(!workPolicy&&projectDirectory&&ctx.cwd!==projectDirectory&&!ctx.cwd?.startsWith(projectDirectory+'/')){
-      state.ctx=null;state.session=null;state.admissions.clear();state.baselines.clear();state.cursor={active:0,idle:0};state.loaded=false;state.activeRun=null;void remove(directory,name);return;
+      state.ctx=null;state.session=null;state.admissions.clear();state.baselines.clear();state.cursor={active:0,idle:0};state.loaded=null;state.activeRun=null;state.admissionSamplePending=false;void remove(directory,name);return;
     }
     const previous=state.session;
-    if(previous&&previous!==ctx.sessionManager.getSessionId()){state.admissions.clear();state.baselines.clear();state.cursor={active:0,idle:0};state.loaded=false;state.activeRun=null;}
+    if(previous&&previous!==ctx.sessionManager.getSessionId()){state.admissions.clear();state.baselines.clear();state.cursor={active:0,idle:0};state.loaded=null;state.activeRun=null;state.admissionSamplePending=false;}
     state.session=ctx.sessionManager.getSessionId();state.ctx=ctx;
     if(event==='agent_start')state.activeRun=true;
     if(event==='agent_end')state.activeRun=false;
     wake();
   });
-  pi.on('tool_result',(e,ctx)=>{
+  function receive(e,ctx,postCommit) {
     if(state.pending>=16||!state.ctx||ctx.sessionManager.getSessionId()!==state.session)return;
     const items=Array.isArray(e.details?.items)?e.details.items:[e.details];
     if(items.length>16||!items.some(i=>safe(i?.task_id)))return;
     const event={toolCallId:e.toolCallId,isError:e.isError,details:{items:items.map(i=>({task_id:i?.task_id,status:i?.status}))}};
     const parent=ctx.sessionManager.getSessionId();state.pending++;
-    // Other tool_result hooks may still be writing the guard receipt. Do not
-    // block them or depend on extension registration order. Retry metadata only.
+    // Ordinary tool_result hooks may precede the guard's journal write.
+    // The dedicated post-commit wake skips only the first wait, not verification.
     void (async()=>{try{
       for(let retry=0;retry<16&&!state.stopped;retry++){
-        await new Promise(r=>setTimeout(r,250));
+        if(!postCommit||retry>0)await new Promise(r=>setTimeout(r,250));
         if(!sameSession(ctx,parent)||ctx.sessionManager.getSessionId()!==parent)return;
         if(workPolicy&&!await workPolicy.permitted(ctx.cwd))return;
         if(!sameSession(ctx,parent))return;
@@ -223,19 +237,38 @@ export default async function install(pi){
         if(!sameSession(ctx,parent))return;
         for(const a of entries){
           const key=JSON.stringify([a.bead,a.attempt,a.task]),old=state.admissions.get(key);
-          if(old?.invalid)continue;
-          if(state.admissions.size>=CAP&&!state.admissions.has(key))state.admissions.delete(state.admissions.keys().next().value);
+          if(old){
+            if(old.invalid)continue;
+            // The same key may only reaffirm the original verified dispatch.
+            // initialChild is historical; a fresh child and run belong to sampling.
+            if(old.toolCall!==a.toolCall||old.created!==a.created){
+              old.invalid=true;state.baselines.delete(a.task);
+            }else old.statusHint=a.statusHint;
+            continue;
+          }
+          if(state.admissions.size>=CAP)state.admissions.delete(state.admissions.keys().next().value);
           state.admissions.set(key,a);
         }
-        state.cursor.active=0;await save();wake();return;
+        state.cursor.active=0;await save();
+        if(!sameSession(ctx,parent))return;
+        // A verified save can start a bounded read, not establish activity.
+        // Do not wait for another debounce or overlap an in-flight sample.
+        if(state.busy)state.admissionSamplePending=true;else void sample();
+        return;
       }
     }catch{/* No verified admission is safer than a guessed one. */}finally{state.pending--;}})();
-  });
+  }
+  pi.on('tool_result',(e,ctx)=>receive(e,ctx,false));
+  const receiptListener=e=>{
+    if(state.ctx&&e?.parent===state.session)receive(e,state.ctx,true);
+  };
+  const unsubscribeReceipt=pi.events.on('bdi:guarded-native-receipt',receiptListener);
   // Baselines have a 1s coalescing cadence, not a growing event history.
   const timer=setInterval(()=>{void sample();},1000);timer.unref();
   pi.on('session_shutdown',async()=>{
     if(state.stopped)return;state.stopped=true;h.users--;clearInterval(timer);clearTimeout(wakeTimer);
     try{if(typeof unsubscribeTask==='function')unsubscribeTask();else pi.events.off?.('senpi:extension-rpc-event',taskListener);}catch{/* Native disposal may already have removed this registration. */}
+    try{if(typeof unsubscribeReceipt==='function')unsubscribeReceipt();else pi.events.off?.('bdi:guarded-native-receipt',receiptListener);}catch{/* Native disposal may already have removed this registration. */}
     await remove(directory,name);
   });
 }

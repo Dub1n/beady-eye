@@ -98,6 +98,7 @@ pub(super) fn wire(
         watching_at,
         watcher_at,
         from_the_watcher,
+        receipt_wakes,
         passing_on,
     } = hearing;
     let (to_the_loop, events) = mpsc::channel();
@@ -135,6 +136,14 @@ pub(super) fn wire(
     );
 
     let watched_to = to_the_loop.clone();
+    let receipts_to = to_the_loop.clone();
+    thread::spawn(move || {
+        for () in receipt_wakes {
+            if receipts_to.send(Event::ReceiptBinding).is_err() {
+                break;
+            }
+        }
+    });
     thread::spawn(move || report(&mut Watched(from_the_watcher), &watched_to));
 
     thread::spawn(move || {

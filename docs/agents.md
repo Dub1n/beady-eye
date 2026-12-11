@@ -1,13 +1,17 @@
-# What `bdi` asks of an agent
+# Optional upstream Herdr pane registration
+
+The passive OmO integration does not require the registration commands on
+this page. Use this convention only if your setup uses explicit pane claims.
+See [Viewer](VIEWER.md) and [OmO](OMO.md) for the fork's passive path.
 
 `bdi` draws a [beads](https://github.com/gastownhall/beads) tracker's work as
 trees and, beside each bead an agent has claimed, the
 [herdr](https://herdr.dev) pane that agent sits in. beads is the issue tracker
 the work lives in, and `bd` is its command; a bead is one issue. herdr is the
 terminal multiplexer you are running under, a pane is the terminal you are in,
-and its id is in your environment as `$HERDR_PANE_ID`. `bdi` writes to a
-tracker only to record a person's answer to a bead, so it can only draw what
-you have written. This page is addressed to you, the agent: fold its lines
+and its id is in your environment as `$HERDR_PANE_ID`. The Viewer reads
+tracker and pane data without writing to the tracker.
+This page is addressed to you, the agent: fold its lines
 into whatever instructions you already follow.
 
 ## Name your pane on the bead, and the bead on your pane

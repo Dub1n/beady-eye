@@ -55,8 +55,16 @@ export async function hosted(task,keyRoot){
     const p=await c.connect();
     const r=await c.send('list_sessions',{include_workers:true,include_context:true});
     if(!r.success||!Array.isArray(r.data?.sessions)||r.data.sessions.length>256)return null;
-    const rows=r.data.sessions.filter(x=>x.durableSessionId===task.child_session_id&&x.sessionPath===h.session_path&&x.context?.task_id===task.task_id&&
-      (x.context.parent_session_id===task.parent_session_id||(task.depth===1&&task.root_session_id===task.parent_session_id&&x.context.root_session_id===task.parent_session_id)));
+    const rows=r.data.sessions.filter(x=>{
+      if(x.durableSessionId!==task.child_session_id||x.sessionPath!==h.session_path||x.context?.task_id!==task.task_id)return false;
+      const parent=x.context.parent_session_id;
+      if(parent!==undefined&&parent!==null)return parent===task.parent_session_id;
+      // Hosted context can omit the immediate parent. The guard admission and
+      // native task already bind it; RPC verifies the exact executing route.
+      return typeof h.instance_id==='string'&&p.data?.instanceId===h.instance_id&&
+        typeof h.routing_id==='string'&&x.sessionId===h.routing_id&&
+        typeof task.root_session_id==='string'&&x.context.root_session_id===task.root_session_id;
+    });
     if(rows.length!==1)return null;
     const row=rows[0],v=await c.send('get_state',{sessionId:row.sessionId,observe:true});
     if(!v.success||v.data?.sessionId!==task.child_session_id)return null;

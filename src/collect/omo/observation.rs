@@ -86,6 +86,7 @@ impl QualificationError {
 pub(super) struct Qualified {
     pub session: Option<String>,
     pub baseline: Option<Baseline>,
+    pub ambiguous: bool,
 }
 pub(super) struct Baseline {
     pub identity: String,
@@ -95,7 +96,63 @@ pub(super) struct Baseline {
     pub observed_at: DateTime<Utc>,
     pub source: String,
 }
+
+pub(super) enum CoordinatorObservation {
+    Observed(Baseline),
+    Missing,
+    Ambiguous,
+}
+
 impl Observations {
+    pub(super) fn current_release_window(
+        &self,
+        config: &OmoConfig,
+        input: &BeadInput,
+        native: &Value,
+        receipt: &Value,
+        now: DateTime<Utc>,
+    ) -> bool {
+        if self.reason.is_some() {
+            return false;
+        }
+        let task = native["task_id"].as_str();
+        let parent = native["parent_session_id"].as_str();
+        let child = native["child_session_id"].as_str();
+        let mut admission = false;
+        for frame in self.frames.iter().filter(|frame| {
+            frame.scope.project == input.project
+                && frame.scope.task_directory == config.task_directory
+                && frame.expires_at > now
+                && frame.observed_at <= now + chrono::Duration::seconds(1)
+                && now - frame.observed_at <= chrono::Duration::seconds(3)
+        }) {
+            if frame.workers.iter().any(|worker| {
+                Some(worker.session.as_str()) == parent
+                    || Some(worker.session.as_str()) == child
+                    || worker
+                        .task
+                        .as_deref()
+                        .zip(task)
+                        .is_some_and(|(a, b)| a == b)
+            }) {
+                return false;
+            }
+            admission |= frame.admissions.iter().any(|entry| {
+                !entry.invalid
+                    && entry.bead == input.bead_id
+                    && Some(entry.task.as_str()) == task
+                    && Some(entry.attempt.as_str()) == receipt["attemptId"].as_str()
+                    && Some(entry.tool_call.as_str()) == receipt["toolCallId"].as_str()
+                    && Some(entry.parent.as_str()) == parent
+                    && entry.initial_child.as_deref() == child
+                    && Some(entry.created.as_str()) == native["created_at"].as_str()
+                    && entry.run_epoch.is_some()
+                    && entry.run_epoch == native["notification"]["run_epoch"].as_u64()
+            });
+        }
+        admission
+    }
+
     pub fn refresh(&mut self, config: &OmoConfig) {
         self.frames.clear();
         self.admissions.clear();
@@ -208,7 +265,7 @@ impl Observations {
         project: &str,
         session: &str,
         now: DateTime<Utc>,
-    ) -> Option<Baseline> {
+    ) -> CoordinatorObservation {
         let mut matches = self
             .frames
             .iter()
@@ -229,11 +286,13 @@ impl Observations {
                     && now.signed_duration_since(w.observed_at).num_milliseconds() <= 3000
                     && process_matches(w)
             });
-        let w = matches.next()?;
+        let Some(w) = matches.next() else {
+            return CoordinatorObservation::Missing;
+        };
         if matches.next().is_some() {
-            return None;
+            return CoordinatorObservation::Ambiguous;
         }
-        Some(Baseline {
+        CoordinatorObservation::Observed(Baseline {
             identity: w.identity.clone(),
             model: w.model.clone(),
             presence: w.presence,
@@ -426,6 +485,7 @@ impl Observations {
             return Ok(Qualified {
                 session: current,
                 baseline: None,
+                ambiguous: true,
             });
         }
         let baseline = candidates.first().map(|w| Baseline {
@@ -437,7 +497,11 @@ impl Observations {
             source: w.source.clone(),
         });
         let session = current.or_else(|| candidates.first().map(|w| w.session.clone()));
-        Ok(Qualified { session, baseline })
+        Ok(Qualified {
+            session,
+            baseline,
+            ambiguous: false,
+        })
     }
 }
 #[cfg(target_os = "linux")]
@@ -466,12 +530,12 @@ pub(super) mod tests {
     use serde_json::json;
     use std::sync::atomic::{AtomicU64, Ordering};
     static SERIAL: AtomicU64 = AtomicU64::new(0);
-    pub(super) struct Ground {
+    pub(in crate::collect::omo) struct Ground {
         dir: PathBuf,
-        pub(super) config: OmoConfig,
-        pub(super) input: BeadInput,
-        pub(super) frame: Value,
-        pub(super) native: Value,
+        pub(in crate::collect::omo) config: OmoConfig,
+        pub(in crate::collect::omo) input: BeadInput,
+        pub(in crate::collect::omo) frame: Value,
+        pub(in crate::collect::omo) native: Value,
     }
     impl Drop for Ground {
         fn drop(&mut self) {
@@ -479,7 +543,7 @@ pub(super) mod tests {
         }
     }
     impl Ground {
-        pub(super) fn new() -> Self {
+        pub(in crate::collect::omo) fn new() -> Self {
             let dir = std::env::temp_dir().join(format!(
                 "bdi-observation-{}-{}",
                 std::process::id(),

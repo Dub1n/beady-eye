@@ -243,6 +243,8 @@ pub enum Notice {
     /// lost, so there is nothing to say.
     AgentsUnknown,
     AgentDiscoveryFailed(DiscoveryFailure),
+    /// Previously confirmed attribution is shown for display only.
+    OutdatedAttribution,
     /// The provider answered and named this session among the ones it runs,
     /// and the session would not answer for its panes. Every other session's
     /// seats are drawn; this one's are unknown, and a bead one of them is
@@ -556,9 +558,8 @@ mod tests {
             Notice::AgentDiscoveryFailed(DiscoveryFailure::ListFailed) => {
                 Some(Notice::OffFocusActivity(1, true))
             }
-            Notice::OffFocusActivity(_, _) => {
-                Some(Notice::SessionUnanswered("a session".to_string()))
-            }
+            Notice::OffFocusActivity(_, _) => Some(Notice::OutdatedAttribution),
+            Notice::OutdatedAttribution => Some(Notice::SessionUnanswered("a session".to_string())),
             Notice::SessionUnanswered(_) => Some(Notice::NoInboundChannel),
             Notice::NoInboundChannel => Some(Notice::MissingRuntimeDirectory),
             Notice::MissingRuntimeDirectory => Some(Notice::AnotherBdiHadTheInboundChannel),

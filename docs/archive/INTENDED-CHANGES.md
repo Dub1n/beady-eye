@@ -51,6 +51,374 @@ under a PATH without user binaries. No WSL restart. Nix was unavailable.
 - [x] Validate direct symlink execution against an invented disposable store
   without contacting a real tracker.
 
+## Herdr project startup
+
+- [x] Start the Herdr viewer focused on the project covering the launching
+  pane, without narrowing the collection or changing explicit CLI scopes.
+- [x] Preserve going up one level from a bead root and let that same shortcut
+  go up from the project view to all configured projects.
+
+## Lifecycle archive and reconnect
+
+- [x] Allow the verified embedded-store location probe enough bounded time
+  for measured WSL startup, without bypassing identity checks or changing
+  the isolated-execution gate.
+
+- [x] Opt in once to a private lifecycle archive written without the viewer:
+  record successful guarded changes with project, full bead ID, new status,
+  actor/session and known child relationships.
+- [x] Preserve the last known attribution across source loss, flag it both in
+  the pane and per bead, and clear the warning on qualified fresh evidence.
+- [x] Use observed per-bead changes to narrow uncertainty after reconnect;
+  absence of an archive event is not proof that no external change happened.
+- [x] Record comparable writer facts and viewer claims, including source
+  freshness and coverage gaps, without recording prompts or raw tool output.
+- [x] Record child-authored bead creation and updates under the actual child
+  session identity; qualify archive inheritance for supported native routes.
+- [x] Let exact trusted project diagnostics supply the same private archive path
+  to every native writer even when the host filters environment variables.
+- [x] Verify the pinned embedded Beads route without opening the database just
+  to discover an issue prefix; keep strict local binding and server checks.
+- [x] Qualify the independent viewer's native worker observation source during
+  the live process-backed child and grandchild audit.
+- [x] Notify the observer after the guard finishes publishing a native
+  receipt, so the observer does not race the tracker write.
+- [x] Account for measured embedded-store contention with a bounded command
+  deadline and distinguish timeouts from other failures without retrying writes.
+- [x] Reject observer sessions outside the configured canonical checkout before
+  invoking the policy evaluator, even when globally registered.
+- [x] Allow an explicit local RPC key directory for authenticated worker
+  observations when a native host omits the agent directory environment.
+- [x] Authenticate nested hosted worker activity when the RPC context omits
+  its immediate parent but agrees on exact host, route, task, child and root.
+- [x] In the audit archive, retain observed worker execution and presence
+  separately from conflict-masked display claims.
+- [x] Refresh the normal viewer on a cadence shorter than the lifetime of its
+  configured native observer frames, without extra tracker polls or audit backfill.
+
+## WSL delegation and review handoff
+
+- [ ] Verify ordinary native Task delegation with the Beads guard on WSL
+  independently of the explicit coordinator execution boundary.
+- [x] Publish attempt-bound review readiness with a passing work check and
+  align direct work, delegated handoff, and accepted history in `bdi`.
+- [x] Display a recorded handoff without waiting for the child to exit;
+  preserve the separately observed execution state.
+- [x] Default `bdi_native_admission` to guarded Task dispatch after native
+  WSL verification; make stronger isolation explicit and fail closed.
+- [ ] Verify in-process and process-backed native Task guard coverage
+  separately and document the tested routes in the guide and `AGENTS.md`.
+
+## OmO ownership lifecycle regression
+
+- [x] Exercise direct create, prepare, check and acceptance with a scripted
+  native OmO session, an isolated real Beads store and independent `bdi` reads.
+- [x] Follow a delegated bead from coordinator reservation through child
+  ownership and review handoff to coordinator acceptance, checking that the
+  viewer does not confuse the two identities.
+- [x] Report native and fixture coverage separately, including any admission
+  boundary that prevents a model-free native child qualification.
+
+## OmO session startup compatibility
+
+- [x] Load the full session branch on both synchronous and asynchronous hosts,
+  preserving recorded guard state and ignoring superseded startup reads.
+- [x] Verify the adapter on a native offline host and qualify a new immutable
+  pin without bundling unrelated work or altering prior pins.
+- [x] Keep the real stopped-owner replacement test within its existing
+  deadlines by using disposable tmpfs storage where available. Respect an
+  explicitly configured temporary directory and retain the same receipt and
+  acceptance assertions.
+
+## Direct OmO Beads guard
+
+- [x] Provide a workspace-bound explicit OmO extension entry using the existing
+  work tool, delegation policy and Task guard, without changing normal launches.
+- [x] Document the approval-safe Stelae handoff and verify native WSL startup,
+  refusal and unflagged behavior separately from callback coverage.
+
+## Local viewer executable discovery
+
+- [x] Investigation: reproduce the installed viewer's start failure with its
+  inherited launcher PATH and distinguish spawn errors from tracker failures.
+- [x] Implementation: correct only the affected local project's environment
+  configuration, preserving unrelated source, installation and pane state.
+- [x] Verification: configured discovery passes with minimal and inherited
+  launcher PATHs; the installed viewer reads the real project with no failures
+  under a read-only filesystem. No source build or installation is needed.
+- [x] Final report: preserve exact failure, correction, rollback and verification
+  evidence in the requested private report without publishing deployment data.
+
+## Export preview inherited readiness
+
+- [x] Investigation: trace inherited blocking semantics against supported Beads
+  source; isolate the dirty baseline without reading a live tracker.
+- [x] Implementation: include ancestor blocking evidence in export previews,
+  retain the whole graph and project/full-ID scope, and distinguish unavailable
+  semantics without changing native readiness or dispatch guards.
+- [x] Verification: nine graph tests and 29 coordinator CLI tests pass, covering
+  invented ancestor chains, terminal/related edges, missing/unsupported ancestry
+  and cycles; Cargo fmt and all-target Clippy pass. Nix is unavailable.
+- [x] Final report: record exact changed files, baseline preservation, checks
+  and parity limits in the requested private report; no tracker migration.
+
+## Read-only ordinary seal proposal
+
+- [x] Investigation: read the exact preflight, source review and seal input
+  contract; preserve the existing dirty source and index before local edits.
+- [x] Implementation: add explicit pre-prepare proposal mode for exact open,
+  unassigned ordinary work, using existing observation policy and proof resolver;
+  bind type, target revision, store, dependencies and effective proof closure.
+- [x] Verification: invented CLI and registered-tool cases cover eligible work,
+  ambiguity, mismatches, unauthorized reads and invalidation after scope/proof
+  changes; preserve active-attempt, execution and acceptance gates. All 58 seal
+  tests pass; native initialization timeouts and unavailable Nix are reported.
+- [x] Final report: record exact results and a later contained read-only recipe in
+  the requested private seal-proposal.md without invoking a live connector.
+
+## Read-only ordinary seal preflight
+
+- [x] Investigation: preserve the dirty baseline and use the seal retrieval contract
+  with the production writer's exact accepted-proof and direct blocker scope.
+- [x] Implementation: expose an observation-only, exact-attempt projection of
+  canonical proof objects, expected hashes, identities and roles; exclude secrets
+  and descriptions and report unknown runner coverage as unavailable.
+- [x] Verification: exercise the scoped entry with invented fresh, historical,
+  retired, duplicate, changed and missing evidence; prove no mutating calls and
+  incomplete closure refusal without relaxing any execution guard.
+- [x] Final report: integrate only the reviewed local diff after baseline checks
+  and document the exact next-run entry point and remaining closure requirements.
+
+## Explicit coordinator
+
+### Native WSL parallel readiness control
+
+- [x] Prove two independent invented leaves are ready in `bdi coord plan`,
+  then verify the registered coordinator refuses activation without preparing
+  either leaf or writing admission state. Keep the native guard unchanged.
+
+### Identity-bound stopped-owner settlement
+
+- [x] Investigation: preserve the dirty baseline in an isolated source copy and
+  inspect the existing dispatch, ownership and native capability boundary.
+- [x] Implementation: bind trusted stopped-owner settlement to exact admission,
+  runtime worker, call/result and all member attempts; require a final durable
+  admission fence and descendant stop, with no caller JSON authority.
+- [x] Verification: test identity changes, queued/unknown outcomes, unavailable
+  providers, deadlines, replay and durable reload; prove entry refusal and
+  injected settlement over invented projects, preserving capacity/reservations.
+  All 41 scheduler and six settlement tests pass. The full adapter run has 95
+  passes, one archive-dependent skip and one unchanged native initialization
+  timeout before writer execution. Cargo formatting, all-target Clippy and
+  2,660 library tests pass (one existing ignored). Nix is unavailable.
+- [x] Final report: integrate only the reviewed scoped diff after byte-exact
+  baseline/index gates; record receipts and the remaining dispatch adapter gap.
+
+### Official export shape compatibility
+
+- [x] Investigation: preserve a private copy of the current local baseline and
+  diagnose tagged issue RawValue decoding and public context compatibility.
+- [x] Implementation: decode validated tagged issues directly from their original
+  bytes; preserve proof metadata, strict tags, memories and known route checks.
+- [x] Verification: use small invented wire fixtures, run current Cargo tests,
+  formatting and Clippy, including inspection activation/writer refusals; check
+  baseline hashes, index and exact scope before applying the local diff.
+- [x] Final report: record validation, unavailable gates and retained artifacts in
+  the local compatibility report; preserve unrelated edits without installing,
+  staging, committing or contacting a tracker.
+
+### Server route binding correction
+
+- [x] Require a trimmed nonblank host and explicit nonzero port in supported
+  server context before any config/export call; preserve embedded context support.
+- [x] Verify missing host, missing port, blank host and zero port refuse with zero
+  stdout and only initial context; retain valid server and embedded controls.
+- [x] Rebuild and run focused tests, formatting and Clippy, plus independent offline
+  CLI probes and the private genuine dummy server fixture.
+
+### Server read completeness correction
+
+- [x] Investigation: reproduce creator exclusions and official tagged memories in
+  a private genuine Dolt fixture; preserve the staged dirty baseline and evidence.
+- [x] Implementation: refuse creator exclusions or indeterminate effective config;
+  validate tagged memories as non-graph records without disclosing their contents,
+  retaining the digest of the complete export and correcting the documented scope.
+- [x] Verification: rebuild, run focused and regression checks, compare exact full
+  logical store snapshots and prove activation refusals on private loopback only.
+- [x] Final report: retain the correction diff and exact outcomes/limitations;
+  do not deploy, install, change live configuration or replace retained evidence.
+
+### Fresh read-only export planning
+
+- [x] Investigation: validate official bd export/context behavior on invented data.
+- [x] Implementation: add an opt-in bounded official read adapter, binding a stable
+  fresh capture to canonical project, route, digest and observation time; retain
+  every issue/dependency and provide compact JSON without activation authority.
+- [x] Verification: cover graph completeness, readonly commands, changed/stale and
+  mismatched evidence refusal, plus native embedded planning regression offline.
+- [x] Final report: document extraction, compatibility, checks and limitations in
+  the disposable source copy and retain the local artifact outside deployment.
+
+### Ordinary accepted-proof revalidation
+
+- [x] Preserve original closed ordinary proof and append a durable superseding
+  generation through a public guarded operation using a separately accepted
+  exact-contract work item, with distinct checking and reviewing sessions.
+- [x] Revalidate exact scope, current fingerprints, original receipts and blocking
+  dependencies under a unique transition owner; verify exact tracker readback.
+- [x] Qualify on invented isolated tracker/checkout data without relaxing fixture,
+  policy, first-case or historical approval gates. Revalidate the requested local
+  source contract and report actual authority/evidence blockers privately.
+- [ ] Apply the exact authorized local prerequisite refresh and leaf acceptance.
+  Blocked on an actual separately checked/accepted candidate and available native
+  worker authority; no actual tracker mutation or actor substitution performed.
+
+### Explicit Android source validation
+
+- [x] Add an opt-in Android profile to the guarded source supervisor with exact
+  file scope, deterministic patch evidence and a separate offline reviewer path.
+- [x] Keep source/tracker and protected inputs read-only; isolate writable runtime,
+  Gradle caches and build outputs using existing operator-provisioned assets.
+- [x] Qualify on invented data with focused refusal/lifetime tests, then attempt
+  only the authorized real leaf in an independent copy; record setup blockers,
+  compile/package results and distinct child receipts without tracker writes.
+
+### Disposable source-work release qualification
+
+- [x] Extend the existing dedicated process contract for an independently
+  provisioned invented source repo, read-only canonical source/tracker and exact
+  staged writable files, preserving marker-only and native guard contracts.
+- [x] Prove one real ordinary source edit and test, protected/dependency refusals,
+  patch allowlist, separate durable admission/exit, independent coordinator review
+  and public writer acceptance/readback without touching actual QR-Clip.
+- [x] Record focused checks and the read-only ownership collection path; missing
+  queue inventory must retain unknown owners and require separate scope agreement.
+  One real worker passed three source tests; 23 original process/source files
+  bind acceptance. Eight Python and 27 Node regressions pass. Normal exit is
+  qualified; shared networking, native queues and crash/reboot recovery are not.
+  Original memory-backed journals are retained byte-for-byte in a synced disk
+  archive; no power-loss-before-archive guarantee is claimed.
+
+### Dedicated dummy tracker acceptance
+
+- [x] Refuse retroactive writer authority for the unprepared run-3 leaf; preserve
+  its original boundary evidence and admit exactly one fresh invented leaf.
+- [x] Connect the opt-in scheduler to the dedicated supervisor and existing writer,
+  binding preparation, admission, process evidence and stopped reconciliation.
+- [x] Run a real functional writer check, independently review the evidence, accept
+  through the coordinator writer and read back durable Beads closure.
+- [x] Retain focused checks, release barriers and an appended private handoff.
+  One real model worker passed after a separately retained pre-model failure and
+  explicit stopped-owner recovery on the same leaf; no attempt was replayed.
+  Native queues, legacy authority, forced stopping and network isolation remain
+  unqualified; no user/runtime defaults or configuration changed.
+
+### Dedicated process boundary qualification
+
+- [x] Recheck the integrated native route and qualify one fresh explicitly
+  orchestrated dummy leaf, or retain its exact hard blocker.
+- [x] Stage an opt-in BDI-owned process supervisor with exclusive durable
+  admission, kernel file/shell isolation and independent lifetime evidence.
+- [x] Record real marker writes/refusals, worker result and namespace exit
+  separately; preserve mandatory guards and make no existing-agent claims.
+  One real dedicated worker passed file/shell marker checks and normal exit.
+  Integrated native Task admission, shared queue inventory, network isolation,
+  forced stopping and writer acceptance remain unqualified.
+
+### Authoritative single-OmO ownership reconciliation
+
+- [x] Bind guarded admission to canonical project/worktree, durable run and
+  assignment attempt, sorted full bead IDs and runtime worker identity.
+- [x] Adopt exactly one matching queued/starting/active/stopping worker after
+  a lost ACK; freeze incomplete, unavailable, conflicting or unmapped inventory.
+- [x] Require causal admission ordering or durable final/idempotent evidence,
+  fresh eligibility and reservations before replacement; reclaim eligible old
+  in-progress work only in explicit single-authority mode.
+- [x] Test deterministic trusted inventory receipts, preserve native guards and
+  document the concrete native guard/inventory qualification path and handoff.
+  Production inventory and whole-runtime guard qualification remain unavailable;
+  positive authority/fence evidence is injected-runtime coverage only.
+
+### Bounded native scheduler slice
+
+- [x] Reuse the CLI graph collector, public writer and opt-in admission bridge
+  for deterministic fresh selection and discovery within one bounded activation.
+- [x] Persist assignment decisions, compact exact per-bead briefs/results and
+  canonical path/shared-resource reservations with configurable capacity.
+- [x] Group related eligible beads or select one per worker; keep preparation,
+  dispatch prerequisites and acceptance checks exact for every bead.
+- [x] Reconcile original admission receipts without replay; freeze ambiguous
+  preparation, admission and stop, retaining resources until confirmed stopped.
+- [x] Prove the integrated dummy CLI and injected runtime, compare dependency
+  and acceptance rules, measure available brief/tool overhead, and record the
+  supported-host guard and stopped-owner qualification still needed.
+  Positive release is injected-runtime proof only; production execution and
+  stopped-owner qualification remain blocked, with WSL refusal unchanged.
+
+### Native admission bridge slice
+
+- [x] Add a separately opted-in same-preparing-session coordinator tool for one
+  bounded ordinary dummy admission through the existing native work guard.
+- [x] Persist admission intent and compact native receipts; reconcile exact
+  receipts on repeat calls and freeze ambiguous acknowledgements without replay.
+- [x] Reject unsupported guards and validate with an injected native runtime;
+  attempt a live dummy only if the existing local prerequisites qualify.
+  Local WSL qualification refuses before intent; no live worker was launched.
+- [x] Record the local nested API contract, test evidence and precise remaining
+  scheduler prerequisites in the handoff and fork documentation.
+
+### Second disposable native gate
+
+- [x] Recheck independent dummy checkout/store/policy isolation and preserve
+  the starting changes and private failure artifacts.
+- [ ] Diagnose and correct guarded fixture/adapter failures without weakening
+  guards, check assertions or deadlines. Fresh memory-backed runs pass; the
+  historical negative receipt was not retained and its exact cause is unproved.
+- [x] Make the existing tracker proxy executable so its symlinked race fixtures
+  can reach their intended transition boundaries.
+- [x] Verify expired deferral cannot release work awaiting ordinary acceptance.
+- [x] Keep closed gate prerequisites as bound terminal facts in the writer;
+  require ordinary acceptance for work and refuse reopened or changed gates.
+- [ ] Qualify one native implementation activation with group/single presets,
+  dynamic beads, capacity/scope reservations, stop/defer/resume, stopped-owner
+  evidence, separate parent acceptance, rework, restart and complete gate graph.
+- [x] Record exact checks, scoped usage if available, and remaining native
+  qualification blockers in the private handoff.
+
+- [x] Require accepted, current ownership descendants before governed parent
+  preparation, checking or acceptance; a closed status alone is insufficient.
+- [x] Return a definite failed acceptance check to rejected work so the
+  designated worker can resubmit; retain the freeze for uncertain calls.
+- [ ] Prove a single activated native implementation loop on a disposable
+  checkout, including dynamic work, capacity/conflicts, pause and restart.
+
+- [x] Reconcile a governed ownership tree against fresh tracker reads,
+  admitting newly labeled children only under authorized parents.
+- [x] Require explicit, exact stopped-owner evidence before recovery and
+  never recover an active, ambiguous, or submitted claim by inference.
+- [x] Optionally verify a fresh terminal native task and its matching
+  observer admission before reopening a verified abandoned delegated claim.
+- [x] Keep submission and rejection separate from policy-checked acceptance
+  by an authorized parent owner or root approver.
+
+- [x] Read canonical and once-encoded work metadata, identifying malformed
+  records by bead without exposing the payload.
+- [x] Preview an entire isolated tracker without making the inventory
+  activatable or silently dropping scheduling edges.
+- [x] Orchestrate only explicitly reviewed ordinary software leaves in a
+  bounded foreground run; reconcile fresh tracker state and keep worker
+  outcomes separate from tracker acceptance.
+
+- [x] Plan an ownership tree and its blocker edges without activating work.
+- [x] Bind explicit activation to the preview and an independent local
+  tracker. Run bounded OmO inspections without worker tools or tracker writes;
+  refuse unsupported guards instead of substituting this route.
+- [x] Distinguish launch, process outcome and recorded acceptance, including
+  dependency release and conservative handling of stale plans.
+- [x] Specify the full guarded lifecycle and the ordered acceptance tests.
+- [ ] Verify current real-tree planning and snapshot activation when the
+  source can provide a default read-only export.
+
 ## Optional OmO Native worker nicknames
 
 - [x] Read a display-only nickname from an already linked native task record;

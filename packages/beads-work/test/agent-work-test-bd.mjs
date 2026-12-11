@@ -24,6 +24,20 @@ if (config.mode === "disposable-store") {
     ? Object.values(state).find(issue => issue.id.startsWith(id)) : undefined);
   if (operation === "show") {
     process.stdout.write(JSON.stringify(value ? [value] : []));
+  } else if (operation === "list" && args.includes("--all") && args.includes("--include-gates")) {
+    process.stdout.write(JSON.stringify(Object.values(state).map(issue => ({ issue_type: "task", ...issue }))));
+  } else if (operation === "comments" && value) {
+    process.stdout.write("[]");
+  } else if (operation === "create" && config.createId) {
+    const option = flag => args.includes(flag) ? args[args.indexOf(flag) + 1] : undefined;
+    if (state[config.createId]) throw new Error("Disposable store duplicate ID");
+    const parent = option("--parent");
+    const created = { id: config.createId, title: id, description: option("--description"),
+      status: "open", assignee: "", metadata: JSON.parse(option("--metadata")),
+      dependencies: parent ? [{ id: parent, dependency_type: "parent-child" }] : [] };
+    state[created.id] = created;
+    await writeFile(config.state, JSON.stringify(state));
+    process.stdout.write(JSON.stringify(created));
   } else if (operation === "update" && value) {
     for (const [guard, field] of [["--if-assignee", "assignee"], ["--if-status", "status"]]) {
       if (args.includes(guard) && value[field] !== args[args.indexOf(guard) + 1])
@@ -41,6 +55,7 @@ if (config.mode === "disposable-store") {
   process.exit(0);
 }
 const update = args.includes("update");
+const metadata = args.indexOf("--metadata");
 const refreshComment = args.includes("comments") && args.includes("add") &&
   args.some(arg => arg.includes('"operation":"refresh-first-case"'));
 const gate = config.mode === "first-update" ? update :
@@ -52,8 +67,11 @@ const gate = config.mode === "first-update" ? update :
     config.mode === "committed-close" ? update && args.includes("closed") :
     config.mode === "checked-update" ? update && args.some(arg => arg.includes('"checked"')) :
       config.mode === "committed-release" && update &&
+        args[args.indexOf("--if-status") + 1] === "blocked" &&
         args[args.indexOf("--status") + 1] === "in_progress" &&
-        args.includes("--assignee") && !args.includes("--metadata");
+        // Release can carry archive revision metadata, but must not rewrite the proof.
+        args.includes("--assignee") &&
+        (metadata === -1 || !Object.hasOwn(JSON.parse(args[metadata + 1]), "qrclipWork"));
 
 if (config.mode === "overflow-comments" && args.includes("comments")) {
   process.stdout.write(" ".repeat(2 * 1024 * 1024 + 1024));
