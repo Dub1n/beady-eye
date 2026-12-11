@@ -25,6 +25,7 @@ result-*
 
 # Machine-local: credentials, the dev shell selection, and the notes that go
 # with them. Never leave the machine.
+/.envrc
 .env.local
 .envrc.local
 CLAUDE.local.md

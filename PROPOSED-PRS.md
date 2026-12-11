@@ -5,6 +5,14 @@ are ready to submit or that the maintainer has agreed to them. Each proposal mus
 stand on its own against upstream, with its own rationale, tests and CI evidence.
 The fork can continue evolving while individual proposals are prepared.
 
+## Optional checkout shell
+
+The developer hook is an opt-in `.envrc.example`. It keeps local settings
+without Nix and retains `nix develop` and the selected shell when Nix is
+available. This does not change the Viewer's treatment of active hooks.
+Extract independently of Viewer changes; run the contribution checks and
+verify opt-in activation on both toolchains before proposing upstream.
+
 ## Startup recovery and honest source diagnostics
 
 Extract the passive diagnostics and Herdr executable selection independently:
