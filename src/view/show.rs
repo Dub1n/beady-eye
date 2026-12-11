@@ -981,7 +981,7 @@ fn detail_marker(
     let style = status_style(status);
     match layout.filter(|layout| layout.compact) {
         Some(layout) => {
-            let marker = row::appearance::marker(status, activity);
+            let marker = row::appearance::marker(status, activity, false);
             if layout.colour_brackets {
                 vec![Span::styled(marker, style)]
             } else {

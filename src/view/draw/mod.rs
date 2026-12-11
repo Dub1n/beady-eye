@@ -187,6 +187,7 @@ pub fn selected_status(forest: &Forest) -> Option<String> {
         Content::Bead(row) => Some(crate::view::row::appearance::description(
             &row.status,
             row.activity.as_ref(),
+            row.superseded,
         )),
         _ => None,
     }

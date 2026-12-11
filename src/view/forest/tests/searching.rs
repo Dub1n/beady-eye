@@ -1,6 +1,7 @@
 //! What a search matches, and the folds stepping through its matches opens and shuts.
 
 use super::*;
+use crate::model::types::Status;
 use pretty_assertions::assert_eq;
 
 /// The reader types what they have, and what they have is a fragment:
@@ -53,6 +54,43 @@ fn a_search_ignores_letter_case() {
         forest.seek_here("MoUnT"),
         went_to("dunwich", "dun-7.1.1", 1, 1)
     );
+}
+
+/// A guarded supersession changes its display filter while the bead remains
+/// closed for the completed toggle and ordinary closed searches.
+#[test]
+fn superseded_closed_beads_have_a_distinct_filter_and_remain_closed() {
+    let source = edited(
+        DUNWICH,
+        r#""title":"survey the mast","status":"closed""#,
+        r#""title":"survey the mast","status":"closed","metadata":{"qrclipWork":{"superseded":{"reason":"scope replaced","recordedAt":"2026-12-11T10:00:00Z","transitionOwner":"owner-1","attempt":null}}}"#,
+    );
+    let source = edited(
+        &source,
+        r#""title":"pour the pad","status":"closed""#,
+        r#""title":"pour the pad","status":"closed","metadata":{"qrclipWork":{"superseded":{"reason":"scope replaced","recordedAt":"2026-12-11T10:00:00Z","transitionOwner":"owner-1","attempt":"attempt-1","replacement":"dun-8"}}}"#,
+    );
+    let mut forest = flatten(gather(
+        vec![tree_of("dunwich", &source)],
+        Vec::new(),
+        Filter::LiveAgents,
+    ));
+
+    assert!(!drawn_here(&forest, "survey the mast"));
+    forest.apply(Action::ToggleCompleted);
+    let superseded = forest.seek_here("U survey the mast");
+    let closed = forest.seek_here("x survey the mast");
+    let with_attempt_id = forest.seek_here("U pour the pad");
+
+    assert_eq!(superseded, went_to("dunwich", "dun-7.2", 1, 1));
+    assert_eq!(closed, went_to("dunwich", "dun-7.2", 1, 1));
+    assert_eq!(row_of(&forest, "dun-7.2").status, Status::Closed);
+    assert_eq!(row_of(&forest, "dun-7.2").glyph, 'U');
+    assert_eq!(with_attempt_id, went_to("dunwich", "dun-7.3", 1, 1));
+    assert_eq!(row_of(&forest, "dun-7.3").glyph, 'U');
+    assert!(sketch(&forest)
+        .iter()
+        .any(|line| line.ends_with("U .2 survey the mast")));
 }
 
 /// Matches are numbered in the order the forest draws them, which is the

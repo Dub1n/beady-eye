@@ -427,6 +427,55 @@ pub struct Node {
 }
 
 impl Node {
+    /// Whether Beads records this closed bead as superseded.
+    ///
+    /// The tracker status remains closed; this is a presentation disposition
+    /// read from the guarded work metadata.
+    pub fn superseded(&self) -> bool {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Superseded {
+            reason: String,
+            recorded_at: String,
+            transition_owner: String,
+            attempt: Attempt,
+            replacement: Option<serde_json::Value>,
+        }
+
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Attempt {
+            Id(String),
+            Null(()),
+        }
+
+        #[derive(Deserialize)]
+        struct Work {
+            superseded: Option<Superseded>,
+        }
+
+        self.status.is_closed()
+            && self
+                .metadata
+                .get("qrclipWork")
+                .and_then(|work| serde_json::from_str::<Work>(work).ok())
+                .and_then(|work| work.superseded)
+                .is_some_and(|record| {
+                    let attempt = match record.attempt {
+                        Attempt::Id(id) => Some(id),
+                        Attempt::Null(()) => None,
+                    };
+                    let _ = (
+                        record.reason,
+                        record.recorded_at,
+                        record.transition_owner,
+                        attempt,
+                        record.replacement,
+                    );
+                    true
+                })
+    }
+
     pub fn execution_state(&self) -> crate::collect::omo::ExecutionState {
         self.activity
             .as_ref()

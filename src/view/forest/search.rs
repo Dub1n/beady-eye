@@ -65,20 +65,31 @@ impl Sought {
 pub(crate) fn matches_query(bead: &Bead, text: &str) -> bool {
     let text = text.trim();
     if let Some(title) = text.strip_prefix("[ ]") {
-        return crate::view::row::appearance::marker(&bead.status, bead.activity.as_ref()) == "[ ]"
+        return crate::view::row::appearance::marker(
+            &bead.status,
+            bead.activity.as_ref(),
+            bead.superseded(),
+        ) == "[ ]"
             && bead
                 .title
                 .to_lowercase()
                 .contains(&title.trim().to_lowercase());
     }
     let (head, title) = text.split_once(char::is_whitespace).unwrap_or((text, ""));
-    if !head.is_empty() && head.chars().all(|c| "~?<TAF-x!SP".contains(c)) {
-        let marker = crate::view::row::appearance::marker(&bead.status, bead.activity.as_ref());
-        head.contains(marker.as_bytes()[1] as char)
-            && bead
-                .title
-                .to_lowercase()
-                .contains(&title.trim().to_lowercase())
+    if !head.is_empty() && head.chars().all(|c| "~?<TAF-x!SPU".contains(c)) {
+        let marker = crate::view::row::appearance::marker(
+            &bead.status,
+            bead.activity.as_ref(),
+            bead.superseded(),
+        );
+        head.chars().any(|symbol| match symbol {
+            'x' => bead.status.is_closed(),
+            'U' => bead.superseded(),
+            _ => marker.chars().nth(1) == Some(symbol),
+        }) && bead
+            .title
+            .to_lowercase()
+            .contains(&title.trim().to_lowercase())
     } else {
         bead.id.to_lowercase().contains(&text.to_lowercase())
             || bead.title.to_lowercase().contains(&text.to_lowercase())

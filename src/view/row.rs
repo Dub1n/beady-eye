@@ -136,6 +136,8 @@ fn live_state(node: &Node) -> Option<String> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Row {
     pub status: Status,
+    /// A closed bead's guarded supersession disposition.
+    pub superseded: bool,
     /// Passive execution record for details and activity-aware rendering.
     pub activity: Option<Activity>,
     pub activity_model: Option<String>,
@@ -547,8 +549,10 @@ pub fn cells(
         anomalies.push("activity conflict".into());
     }
 
+    let superseded = node.superseded();
     Row {
         status: node.status.clone(),
+        superseded,
         activity: node.activity.clone(),
         activity_model: node.activity.as_ref().and_then(|a| {
             if a.presence_state() != crate::collect::omo::PresenceState::Unknown {
@@ -647,7 +651,11 @@ pub fn cells(
             .activity
             .as_ref()
             .map_or_else(Vec::new, |a| a.evidence.clone()),
-        glyph: status_glyph(&node.status),
+        glyph: if superseded {
+            'U'
+        } else {
+            status_glyph(&node.status)
+        },
         // Keep the canonical key on the row for search, details and copy.
         // Tree drawing deliberately does not expose it.
         id: node.id.clone(),

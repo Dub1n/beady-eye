@@ -10,11 +10,12 @@ use crate::model::types::Status;
 /// Open, hooked, blocked and closed keep their persistent meaning. Activity
 /// evidence refines in-progress work; the row also retains its evidence for
 /// details and shows conflict as a separate annotation.
-pub fn marker(status: &Status, activity: Option<&Activity>) -> &'static str {
+pub fn marker(status: &Status, activity: Option<&Activity>, superseded: bool) -> &'static str {
     match status {
         Status::Open => "[ ]",
         Status::Hooked => "[<]",
         Status::Blocked => "[?]",
+        Status::Closed if superseded => "[U]",
         Status::Closed => "[x]",
         Status::InProgress => match activity
             .filter(|activity| {
@@ -36,11 +37,11 @@ pub fn marker(status: &Status, activity: Option<&Activity>) -> &'static str {
 }
 
 /// Meaning of the selected row's displayed marker, independent of priority.
-pub fn description(status: &Status, activity: Option<&Activity>) -> String {
+pub fn description(status: &Status, activity: Option<&Activity>, superseded: bool) -> String {
     if let Status::Other(name) = status {
         return format!("[?]: unknown status ({name})");
     }
-    let marker = marker(status, activity);
+    let marker = marker(status, activity, superseded);
     let meaning = match marker {
         "[ ]" => "to-do",
         "[~]" => "in progress",
@@ -52,6 +53,7 @@ pub fn description(status: &Status, activity: Option<&Activity>) -> String {
         "[-]" => "execution cancelled",
         "[x]" => "closed",
         "[!]" => "conflicting evidence",
+        "[U]" => "superseded",
         "[S]" => "deferred",
         "[P]" => "pinned",
         _ => "unknown status",
@@ -78,7 +80,7 @@ mod tests {
             (Status::Other("future".into()), "[?]"),
         ];
         for (status, expected) in statuses {
-            let marker = marker(&status, None);
+            let marker = marker(&status, None, false);
             assert_eq!(marker, expected);
             assert_eq!(marker.len(), 3);
             assert!(marker.is_ascii());
@@ -121,14 +123,18 @@ mod tests {
                 evidence: Vec::new(),
                 workers: Vec::new(),
             };
-            assert_eq!(marker(&Status::InProgress, Some(&activity)), expected);
+            assert_eq!(
+                marker(&Status::InProgress, Some(&activity), false),
+                expected
+            );
             assert_eq!(expected.len(), 3);
             assert!(expected.is_ascii());
         }
-        assert_eq!(marker(&Status::Hooked, None), "[<]");
-        assert_eq!(marker(&Status::Blocked, None), "[?]");
-        assert_eq!(marker(&Status::Closed, None), "[x]");
-        assert_eq!(marker(&Status::Pinned, None), "[P]");
+        assert_eq!(marker(&Status::Hooked, None, false), "[<]");
+        assert_eq!(marker(&Status::Blocked, None, false), "[?]");
+        assert_eq!(marker(&Status::Closed, None, false), "[x]");
+        assert_eq!(marker(&Status::Closed, None, true), "[U]");
+        assert_eq!(marker(&Status::Pinned, None, false), "[P]");
         let finished = Activity {
             state: ActivityState::Finished,
             worker_presence: None,
@@ -153,10 +159,10 @@ mod tests {
             evidence: Vec::new(),
             workers: Vec::new(),
         };
-        assert_eq!(marker(&Status::Open, Some(&finished)), "[ ]");
-        assert_eq!(marker(&Status::Hooked, Some(&finished)), "[<]");
-        assert_eq!(marker(&Status::Blocked, Some(&finished)), "[?]");
-        assert_eq!(marker(&Status::Closed, Some(&finished)), "[x]");
+        assert_eq!(marker(&Status::Open, Some(&finished), false), "[ ]");
+        assert_eq!(marker(&Status::Hooked, Some(&finished), false), "[<]");
+        assert_eq!(marker(&Status::Blocked, Some(&finished), false), "[?]");
+        assert_eq!(marker(&Status::Closed, Some(&finished), false), "[x]");
         let stale = Activity {
             state: ActivityState::Working,
             worker_presence: None,
@@ -167,16 +173,20 @@ mod tests {
             fresh: Some(false),
             ..finished
         };
-        assert_eq!(marker(&Status::InProgress, Some(&stale)), "[~]");
+        assert_eq!(marker(&Status::InProgress, Some(&stale), false), "[~]");
     }
 
     #[test]
     fn selected_status_explains_the_displayed_marker_without_claiming_verification() {
-        assert_eq!(description(&Status::InProgress, None), "[~]: in progress");
-        assert_eq!(description(&Status::Closed, None), "[x]: closed");
-        assert_eq!(description(&Status::Blocked, None), "[?]: blocked");
         assert_eq!(
-            description(&Status::Other("new-state".into()), None),
+            description(&Status::InProgress, None, false),
+            "[~]: in progress"
+        );
+        assert_eq!(description(&Status::Closed, None, false), "[x]: closed");
+        assert_eq!(description(&Status::Closed, None, true), "[U]: superseded");
+        assert_eq!(description(&Status::Blocked, None, false), "[?]: blocked");
+        assert_eq!(
+            description(&Status::Other("new-state".into()), None, false),
             "[?]: unknown status (new-state)"
         );
         for (state, expected) in [
@@ -211,8 +221,14 @@ mod tests {
                 evidence: vec![],
                 workers: vec![],
             };
-            assert_eq!(description(&Status::InProgress, Some(&activity)), expected);
-            assert_eq!(description(&Status::Closed, Some(&activity)), "[x]: closed");
+            assert_eq!(
+                description(&Status::InProgress, Some(&activity), false),
+                expected
+            );
+            assert_eq!(
+                description(&Status::Closed, Some(&activity), false),
+                "[x]: closed"
+            );
         }
     }
 
@@ -243,7 +259,7 @@ mod tests {
             let row = Fitted::new(
                 vec![
                     Span::raw(lines::prefix_with(&[true; 20], true, false, None, 2, false)),
-                    Span::raw(marker(&Status::InProgress, None)),
+                    Span::raw(marker(&Status::InProgress, None, false)),
                 ],
                 vec![Span::raw("title 東京 🧵 remains visible")],
                 vec![Span::raw("optional state that yields first")],
