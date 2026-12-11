@@ -48,6 +48,11 @@ policy path disables this private path. New sessions must load the package
 before future guarded dispatches; earlier ambiguous receipts are not inferred
 from task history or conversation content.
 
+For authenticated hosted worker sampling, set `rpcKeyDirectory` in the installed
+settings to the absolute local `rpc/keys` directory of the OmO agent. Without
+that setting the observer uses `OMO_AGENT_DIR` or `OMO_CODING_AGENT_DIR` if
+available. It still verifies the native endpoint and key ownership and permissions.
+
 ## Evidence and limits
 
 Admissions are accepted only when the dedicated guarded-dispatch metadata and
@@ -58,6 +63,41 @@ short-lived frames and bounded per-parent admission continuity files; a retained
 admission can preserve a settled worker session association only when the native task's run
 generation still matches. It cannot establish live presence, execution,
 acceptance or successful validation by itself.
+
+A compatible guard also sends a wakeup after the native receipt is persisted
+and journaled. This avoids depending only on a short retry window after the
+native result. The wakeup does not replace either the guard journal or the
+native-task record.
+
+Guarded-admission sampling:
+
+- [x] Keep the original dispatch identity across matching repeat wakes and
+  observer reloads; continue sampling the current native worker separately.
+- [x] Start verification on the dedicated post-commit wake without waiting
+  250 ms. Use the same scope, journal and native-task checks, with bounded
+  delayed retries if metadata is not yet visible. Ordinary `tool_result`
+  still waits before its first verification attempt.
+- [x] Attempt a bounded sample immediately after verified admission is saved,
+  coalescing requests into one follow-up when sampling is already in progress.
+- [x] Verify that the hosted sample remains authenticated and task-qualified;
+  keep periodic sampling and never turn admission alone into activity.
+
+After verification, the fast path skips the post-save wakeup debounce.
+It runs the ordinary bounded sample,
+using the same admission selection and source checks; it does not guarantee
+that every newly admitted task fits in the next scan. A worker can finish
+before its qualified baseline is read, or its source may be unavailable. An
+idle sample does not establish what happened before it, and the Observer does
+not replay or fill a gap from the independent trial record.
+
+A matching repeat wake re-verifies the receipt, journal and native task but
+preserves the first admitted `initialChild`, even when it was null and the
+child is now running. This holds after observer reload when the bounded cache
+retains the admission. A verified repeat for the same bead, attempt and task
+with a different tool call or native creation time revokes the admission
+rather than replacing it. Replays do not revive a retained revoked admission.
+The sampler still follows the current authenticated child and run generation;
+neither a matching receipt nor the historical child establishes live activity.
 
 Snapshots expire quickly and beady-eye checks their freshness again. Task reads,
 frame counts, cache counts, callback queues and concurrency are bounded. Host
@@ -84,6 +124,11 @@ in the same versions. Those earlier runs do not qualify the current revision
 in those modes. Late delivery and identifier reuse have fixture coverage;
 these runs do not establish universal support for nested, DAG, workpool or
 cross-namespace sources.
+
+Adapter fixtures cover immediate receipt verification, the post-save wake
+and coalescing with a local authenticated RPC host, and stable frame/cache
+identity across duplicate wakes and reload. They are not a native rerun or
+evidence that a short-lived nested worker will be observed active in a real host.
 
 Dispatch and events help identify or schedule a read; they do not decide
 whether a worker is active. Current native identity and a fresh worker

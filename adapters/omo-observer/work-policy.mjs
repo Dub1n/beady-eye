@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { realpath } from "node:fs/promises";
-import { isAbsolute } from "node:path";
+import { isAbsolute, relative, sep } from "node:path";
 import { promisify } from "node:util";
 
 const exec = promisify(execFile);
@@ -16,8 +16,11 @@ export async function bindWorkPolicy(executable, projectDirectory, taskDirectory
     if (active) return active;
     const decision = (async () => {
       try {
+        const resolved = await realpath(cwd);
+        const within = relative(project, resolved);
+        if (within === ".." || within.startsWith(".." + sep) || isAbsolute(within)) return false;
         const { stdout } = await exec(executable, ["policy"], {
-          cwd, timeout: 4000, maxBuffer: 8192, killSignal: "SIGKILL",
+          cwd: resolved, timeout: 4000, maxBuffer: 8192, killSignal: "SIGKILL",
         });
         const result = JSON.parse(stdout);
         return result?.version === 1 && result.project === project && readableLevels.has(result.level);
