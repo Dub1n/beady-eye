@@ -88,21 +88,23 @@ $ bdi
 ```
 
 No config. It reads that project, draws its trees, and keeps them fresh. Three
-bands: the forest at the top, the tail of the selected bead's pane under it,
-and a foot row with notices on the left and keys on the right.
+bands: the forest at the top, a pane or details preview under it, and a foot
+row with notices on the left and keys on the right.
 
 Keys to start with. `?` lists the lot.
 
 | key | does |
 |---|---|
 | `↑` `↓` `j` `k` | move |
-| `←` `h` / `→` `l` | collapse/select parent / expand/select child |
-| Space / Enter | show bead details |
-| Ctrl+Space | set the selected root |
+| `←` / `→` `l` | collapse/select parent / expand/select child |
+| Space / Enter / double-click | show bead or workspace details |
+| Ctrl+Space | set the selected bead as the root in its workspace |
 | F | focus / restore the forest |
 | b | switch ownership tree / dependency graph |
-| Home / H | restore Current work |
-| Backspace | reveal the displayed root’s parent level |
+| Home | restore Current work |
+| Backspace | reveal the displayed root's parent level or leave workspace focus |
+| `h` / Shift+H | hide or restore the selected row / toggle showing hidden rows |
+| `t` | show or hide the preview |
 | `f` | focus the selected bead's pane |
 | `z` | toggle completed beads within scope |
 | `a` | legacy all/live-agent root filter |

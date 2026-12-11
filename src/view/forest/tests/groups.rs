@@ -3,6 +3,103 @@
 use super::*;
 use pretty_assertions::assert_eq;
 
+#[test]
+fn rerooting_from_all_workspaces_scopes_global_groups_and_other_projects() {
+    let mut forest = flatten_compact(snapshot());
+    let has_global = |forest: &Forest| {
+        forest
+            .lines()
+            .iter()
+            .any(|line| matches!(&line.content, Content::Group(group) if group.project.is_none()))
+    };
+    forest.focus_project(Some("dunwich".into()));
+    assert!(!has_global(&forest));
+    assert!(forest.apply(Action::RootUp));
+    assert!(has_global(&forest));
+
+    forest.apply(Action::ToggleFilter);
+    assert!(forest.go_to(&BeadKey {
+        project: "harbour".into(),
+        id: "hbr-3".into(),
+    }));
+    forest.apply(Action::RootSelected);
+
+    let projects: Vec<_> = forest
+        .lines()
+        .iter()
+        .filter_map(|line| match &line.content {
+            Content::Project(project) => Some(project.project.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(projects, ["harbour"]);
+    assert!(!has_global(&forest));
+    assert!(forest
+        .lines()
+        .iter()
+        .all(|line| { line.bead().is_none_or(|key| key.project == "harbour") }));
+    assert!(!forest.snapshot().unconfigured.is_empty());
+}
+
+#[test]
+fn a_workspace_header_owns_its_failure_but_unrepresented_failures_remain_global() {
+    let mut snapshot = snapshot();
+    snapshot.failed_projects.push(FailedProject {
+        project: "dunwich".into(),
+        tracker: TrackerFailure::NoEnvironment,
+    });
+    let mut forest = flatten_compact(snapshot);
+    forest.apply(Action::ExpandForest);
+    let represented = forest.lines().iter().find_map(|line| match &line.content {
+        Content::Project(project) if project.project == "dunwich" => project.failure.as_ref(),
+        _ => None,
+    });
+    assert_eq!(
+        represented.map(|failed| &failed.tracker),
+        Some(&TrackerFailure::NoEnvironment)
+    );
+    let global: Vec<_> = forest
+        .lines()
+        .iter()
+        .filter_map(|line| match &line.content {
+            Content::Item(Item::Failed(failure)) => Some(failure.project.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(global, ["lunar"]);
+}
+
+#[test]
+fn revealing_and_unhiding_a_grandchild_keeps_only_its_hidden_ancestry() {
+    let mut forest = flatten_compact(snapshot());
+    forest.apply(Action::ExpandForest);
+    let row_of = |forest: &Forest, id: &str| {
+        forest
+            .lines()
+            .iter()
+            .position(|line| line.bead().is_some_and(|key| key.id == id))
+    };
+    let root = row_of(&forest, "dun-7").expect("fixture root");
+    forest.select_line(root);
+    forest.apply(Action::HideRow);
+    assert!(row_of(&forest, "dun-7").is_none());
+    forest.apply(Action::RevealHidden);
+    let grandchild = row_of(&forest, "dun-7.1.1").expect("revealed grandchild");
+    assert!(forest.row_hidden(grandchild));
+    forest.select_line(grandchild);
+    forest.apply(Action::HideRow);
+    assert!(!forest.row_hidden(forest.selected_line()));
+
+    forest.apply(Action::RevealHidden);
+    forest.refresh(snapshot());
+    for id in ["dun-7", "dun-7.1", "dun-7.1.1"] {
+        assert!(row_of(&forest, id).is_some(), "missing {id}");
+    }
+    for id in ["dun-7.1.2", "dun-7.7"] {
+        assert!(row_of(&forest, id).is_none(), "unexpected {id}");
+    }
+}
+
 /// A group the collect empties puts the selection back on the first root,
 /// not on whatever line happened to sit above where the group was. The
 /// two answers only differ once the forest is more than a row tall, which

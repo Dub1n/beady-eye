@@ -32,8 +32,14 @@ ID)` even when titles or tracker prefixes coincide.
   `x` overrides configured exclusions independently of `z`. Exact, configured
   fixture provenance and optional title rules are reversible display filters.
   Refresh preserves selection, focus and explicit folds where possible.
-- Enter/Space or double-click opens bead details. `/` or Ctrl+F searches
-  titles and IDs; optional live filtering keeps ancestor context.
+- `h` hides the selected row and its subtree for this Viewer session.
+  Shift+H reveals manually hidden rows; press `h` on one to restore it.
+  This does not change tracker records or override other filters.
+- Enter/Space or double-click opens bead or workspace details. If no pane is
+  linked, the preview shows contextual details. A represented workspace's
+  tracker error appears on its header and in its details, not twice.
+  `/` or Ctrl+F searches titles and IDs; optional live filtering keeps
+  ancestor context.
   `y` copies the full ID, `t` toggles preview, `f` focuses a linked pane,
   `r` shows ready work and `?` shows scrollable help.
 

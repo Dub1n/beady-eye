@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, HashMap};
 
 use ratatui::layout::Rect;
 use ratatui::style::Style;
-use ratatui::text::Span;
+use ratatui::text::{Line as TextLine, Span};
 use ratatui::widgets::{Block, Padding};
 use ratatui::Frame;
 
@@ -19,7 +19,7 @@ use crate::view::draw::tone::status_style;
 use crate::view::draw::{done, key_rows};
 use crate::view::fitted::{self, cover, indent, Fitted, Link};
 use crate::view::forest::Forest;
-use crate::view::lines::{Content, Waiting};
+use crate::view::lines::{Content, Line, ProjectLine, Waiting};
 use crate::view::markdown;
 use crate::view::palette;
 use crate::view::phrase;
@@ -372,6 +372,9 @@ pub fn followable(forest: &Forest, related: &Related) -> bool {
 /// is drawn on.
 pub struct Page {
     pub rows: Vec<Vec<Span<'static>>>,
+    /// The description, notes and relation sections, distinct from status,
+    /// assignment and execution facts that already appear inline.
+    pub body: std::ops::Range<usize>,
     /// The row each of `related`'s beads was drawn on, in that order.
     pub related: Vec<usize>,
     /// Which spans of which rows the terminal is told point somewhere, for
@@ -889,6 +892,7 @@ fn said_styled(
     };
 
     let mut related = Vec::new();
+    let body_start = rows.len();
     for (heading, body, names_beads) in [
         (
             DESCRIPTION,
@@ -913,6 +917,7 @@ fn said_styled(
     }
 
     Page {
+        body: body_start..rows.len(),
         rows,
         related,
         links,
@@ -1155,6 +1160,251 @@ pub fn show(
     }
 }
 
+/// Draw the selected workspace's collected facts in the same window used by
+/// bead details. A failed read is shown from the project's own failure record,
+/// while a successful read reports the snapshot's counts.
+pub fn show_project(frame: &mut Frame, area: Rect, project: &ProjectLine, view: &mut Show) {
+    let window = show_window(area);
+    let inner = window_block().inner(window);
+    if window.is_empty() {
+        return;
+    }
+    let mut rows = Vec::new();
+    if let Some(failure) = &project.failure {
+        rows.extend(
+            markdown::wrapped(&phrase::failed_project(failure), inner.width as usize)
+                .into_iter()
+                .map(|row| {
+                    row.into_iter()
+                        .map(|span| Span::styled(span.content, palette::ATTENTION))
+                        .collect()
+                }),
+        );
+    }
+    let mut facts = Vec::new();
+    if project.failure.is_none() || project.counts.total > 0 {
+        facts.push(format!(
+            "Beads: {}; unfinished: {}; finished: {}",
+            project.counts.total,
+            project.counts.unfinished(),
+            project.counts.finished
+        ));
+        facts.push(format!(
+            "Live agents: {}; beads with findings: {}",
+            project.counts.live_agents, project.counts.anomalies
+        ));
+    }
+    rows.extend(facts.iter().flat_map(|fact| {
+        markdown::wrapped(fact, inner.width as usize)
+            .into_iter()
+            .map(|row| {
+                row.into_iter()
+                    .map(|span| Span::raw(span.content))
+                    .collect()
+            })
+    }));
+    view.fit(rows.len(), inner.height as usize);
+    cover(frame, window);
+    frame.render_widget(
+        window_block().title(Span::styled(
+            format!("Workspace · {}", project.project),
+            palette::TITLE,
+        )),
+        window,
+    );
+    for (n, row) in rows
+        .into_iter()
+        .skip(view.from)
+        .take(inner.height as usize)
+        .enumerate()
+    {
+        frame.render_widget(
+            Fitted::new(row, Vec::new(), Vec::new()).toned(palette::PAGE),
+            Rect {
+                y: inner.y + n as u16,
+                ..inner
+            },
+        );
+    }
+}
+
+/// Draw useful context for a selected line when its preview band has no pane
+/// to show. Bead text follows the same source as the details page, leaving
+/// status and execution claims to the forest row and the details window.
+pub fn preview(frame: &mut Frame, area: Rect, line: &Line, forest: &Forest, layout: &row::Layout) {
+    if area.width == 0 || area.height == 0 {
+        return;
+    }
+    let width = usize::from(area.width);
+    let mut rows = Vec::new();
+    match &line.content {
+        Content::Project(project) => {
+            if let Some(failure) = &project.failure {
+                append_preview_text(&mut rows, &phrase::failed_project(failure), width);
+            }
+            if project.failure.is_none() || project.counts.total > 0 {
+                append_preview_text(
+                    &mut rows,
+                    &format!(
+                        "{} · {} beads · {} unfinished · {} finished",
+                        project.project,
+                        project.counts.total,
+                        project.counts.unfinished(),
+                        project.counts.finished
+                    ),
+                    width,
+                );
+            }
+        }
+        Content::Bead(_) | Content::Waiting(_) => {
+            if let Some(node) = line.bead().and_then(|key| forest.snapshot().node(key)) {
+                let related = mentioned(forest, node);
+                let mut details = Show::default();
+                details.configure(layout, forest, node, &related);
+                let page = said_styled(
+                    node,
+                    &related,
+                    fraction(forest),
+                    width.saturating_sub(2).max(1),
+                    usize::MAX,
+                    &|named| followable(forest, named),
+                    &details,
+                );
+                if !page.body.is_empty() {
+                    rows.extend(
+                        page.rows
+                            .into_iter()
+                            .skip(page.body.start)
+                            .take(page.body.len()),
+                    );
+                }
+                append_preview_text(
+                    &mut rows,
+                    &format!("{} · P{} · {}", node.id, node.priority, node.issue_type),
+                    width,
+                );
+                if !node.labels.is_empty() {
+                    append_preview_text(
+                        &mut rows,
+                        &format!("Labels: {}", node.labels.join(", ")),
+                        width,
+                    );
+                }
+                if let Some(creator) = &node.created_by {
+                    append_preview_text(&mut rows, &format!("Created by: {creator}"), width);
+                }
+                for date in dates(node) {
+                    append_preview_text(&mut rows, &date, width);
+                }
+                if let Some(readiness) = phrase::readiness(node.ready, &node.blocked_by) {
+                    append_preview_text(&mut rows, &readiness, width);
+                }
+            }
+        }
+        Content::Unread(unread) | Content::Absent(unread) => {
+            let tracker = match &unread.tracker {
+                crate::model::snapshot::TrackerState::Ok => "tracker answered".to_string(),
+                crate::model::snapshot::TrackerState::Unreachable(failure) => {
+                    phrase::tracker_failure(failure)
+                }
+                crate::model::snapshot::TrackerState::RootNotFound => {
+                    "the tracker did not hold this root".to_string()
+                }
+            };
+            append_preview_text(&mut rows, &format!("{} · {tracker}", unread.root), width);
+        }
+        Content::Item(crate::view::lines::Item::Failed(failure)) => {
+            append_preview_text(&mut rows, &phrase::failed_project(failure), width);
+        }
+        Content::Group(group) => {
+            append_preview_text(
+                &mut rows,
+                &match group.kind {
+                    crate::view::lines::GroupKind::FailedProjects => {
+                        phrase::failed_projects(group.count)
+                    }
+                    crate::view::lines::GroupKind::Unconfigured => {
+                        phrase::unconfigured(group.count)
+                    }
+                    crate::view::lines::GroupKind::Conflicts => phrase::conflicts(group.count),
+                    crate::view::lines::GroupKind::HiddenTrees => {
+                        phrase::hidden_trees(group.count, group.with_findings)
+                    }
+                    crate::view::lines::GroupKind::Unattributed => {
+                        phrase::unattributed(group.count)
+                    }
+                },
+                width,
+            );
+        }
+        _ => append_preview_text(&mut rows, &forest_row_context(line), width),
+    }
+    cover(frame, area);
+    frame.render_widget(
+        TextLine::from(Span::styled("─".repeat(width), palette::QUIET)),
+        Rect { height: 1, ..area },
+    );
+    for (row, content) in rows
+        .into_iter()
+        .take(area.height.saturating_sub(1) as usize)
+        .enumerate()
+    {
+        frame.render_widget(
+            Fitted::new(content, Vec::new(), Vec::new()),
+            Rect {
+                y: area.y + row as u16 + 1,
+                ..area
+            },
+        );
+    }
+}
+
+fn append_preview_text(rows: &mut Vec<Vec<Span<'static>>>, text: &str, width: usize) {
+    rows.extend(
+        markdown::rows(text, width.saturating_sub(2).max(1))
+            .into_iter()
+            .map(|mut row| {
+                row.insert(0, Span::raw("  "));
+                row
+            }),
+    );
+}
+
+fn forest_row_context(line: &Line) -> String {
+    match &line.content {
+        Content::Elided { count, .. } => format!("{count} finished beads are grouped here"),
+        Content::Orphaned(orphaned) => {
+            format!("{} · {}", orphaned.id, phrase::orphaned_dependency(1))
+        }
+        Content::Note(note) => match note {
+            crate::view::lines::Note::OrphanedDependencies(count) => {
+                phrase::orphaned_dependency(*count)
+            }
+            crate::view::lines::Note::Cycle(count) => phrase::cycle(*count),
+            crate::view::lines::Note::NoRoots => "No configured roots were found".to_string(),
+            crate::view::lines::Note::ToCheck(count) => phrase::to_check_in_the_forest(*count),
+            crate::view::lines::Note::Unread(count) => phrase::unread_trees(*count),
+            crate::view::lines::Note::FailedProjects(count) => phrase::failed_projects(*count),
+        },
+        Content::Scoped { project } => phrase::scoped_by_the_directory(project),
+        Content::Section { count, .. } => format!("{count} beads in this section"),
+        Content::Item(crate::view::lines::Item::Conflict(conflict)) => phrase::conflict(conflict),
+        Content::Item(crate::view::lines::Item::Loose(pane)) => {
+            format!("Pane {} · {}", pane.pane.id, pane.cwd)
+        }
+        Content::Item(crate::view::lines::Item::Unconfigured(pane)) => {
+            format!("Pane {} · {}", pane.pane.id, pane.cwd)
+        }
+        Content::Project(_)
+        | Content::Bead(_)
+        | Content::Unread(_)
+        | Content::Absent(_)
+        | Content::Group(_)
+        | Content::Item(crate::view::lines::Item::Failed(_))
+        | Content::Waiting(_) => String::new(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1293,6 +1543,29 @@ mod tests {
         .into_iter()
         .map(|row| row.trim_end().to_string())
         .collect()
+    }
+
+    #[test]
+    fn workspace_details_include_the_tracker_diagnostic() {
+        let failure = crate::model::snapshot::FailedProject {
+            project: "arkham".to_string(),
+            tracker: crate::model::snapshot::TrackerFailure::Unavailable,
+        };
+        let project = ProjectLine {
+            project: "arkham".to_string(),
+            failure: Some(failure.clone()),
+            counts: crate::model::snapshot::Counts::default(),
+            every_root_read: false,
+        };
+        let rows = Painted::drawn_by(120, 30, |frame| {
+            show_project(frame, frame.area(), &project, &mut Show::default());
+        })
+        .rows();
+        let page = rows.join("\n");
+        assert!(page.contains("Workspace · arkham"));
+        assert!(page.contains(&phrase::failed_project(&failure)));
+        assert!(!page.contains("Beads: 0"));
+        assert!(!page.contains("configured roots were read"));
     }
 
     /// The whole view, character for character: `bd show`'s sections, in its

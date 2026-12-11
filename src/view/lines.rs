@@ -203,6 +203,7 @@ pub enum Section {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProjectLine {
     pub project: String,
+    pub failure: Option<FailedProject>,
     /// Every bead in the project's trees, shown or hidden, counted once. A
     /// bead standing in several of them is still one bead, which is the rule
     /// a tree's own counts already keep. The filter decides where a tree is

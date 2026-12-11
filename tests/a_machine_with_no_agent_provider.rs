@@ -94,13 +94,15 @@ fn a_run_with_no_provider_installed_draws_every_tree_and_is_not_warned() {
         "a machine with no herdr was warned about herdr: {}",
         bdi.timeline()
     );
+    let selected = bdi.send(b"/bdi-2bb\r");
+    bdi.answer_to(selected, GIVING_UP);
     let repaint = bdi.resize(ROWS + 1, COLS);
     let screen = bdi.answer_to(repaint, GIVING_UP);
     assert!(
         terminal::rows_drawn(&screen)
             .iter()
-            .any(|row| row.contains("no pane to show · select a bead for details")),
-        "nothing said why there is no pane to show: {}",
+            .any(|row| row.contains("bdi-2bb · P1 · epic")),
+        "the selected bead had no context preview: {}",
         bdi.timeline()
     );
 }

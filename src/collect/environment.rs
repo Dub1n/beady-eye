@@ -468,10 +468,29 @@ fn direnv_loads_the_envrc(path: &Path, runner: &dyn Runner) -> bool {
 
     runner
         .run(DIRENV, &["status", "--json"], Some(path), &Env::new())
-        .ok()
-        .and_then(|answer| serde_json::from_str::<Status>(&answer).ok())
-        .and_then(|status| status.state.found)
-        .is_some_and(|found| found.allowed == ALLOWED)
+        .is_ok_and(|answer| {
+            if answer.starts_with("direnv exec path ") {
+                // Older direnv ignores --json. Loaded RC describes a
+                // previous environment, not approval for the RC found now.
+                let mut found = answer
+                    .lines()
+                    .filter(|line| line.starts_with("Found RC allowed"));
+                found.next() == Some("Found RC allowed true")
+                    && found.next().is_none()
+                    && answer
+                        .lines()
+                        .filter(|line| line.starts_with("Found RC path "))
+                        .count()
+                        == 1
+            } else {
+                serde_json::from_str::<Status>(&answer).is_ok_and(|status| {
+                    status
+                        .state
+                        .found
+                        .is_some_and(|found| found.allowed == ALLOWED)
+                })
+            }
+        })
 }
 
 /// A kept environment can hold the tracker's password and anything else a
@@ -884,6 +903,45 @@ mod tests {
             let failure = tracker_env(&runner, &entered_with_direnv(), None, None).unwrap_err();
 
             assert_eq!(failure, OpenFailure::NoEnvironment, "{answer:?}");
+        }
+    }
+
+    #[test]
+    fn legacy_direnv_requires_explicit_unambiguous_approval_of_the_found_rc() {
+        let status = "direnv exec path /usr/bin/direnv\nLoaded RC allowed true\nFound RC path /nowhere/a-project/.envrc\n";
+        for (answer, approved) in [
+            (format!("{status}Found RC allowed true\n"), true),
+            (format!("{status}Found RC allowed false\n"), false),
+            (
+                format!("{status}Found RC allowed true\nFound RC allowed false\n"),
+                false,
+            ),
+            (format!("{status}Found RC allowed true extra\n"), false),
+            (status.to_string(), false),
+            (
+                format!("{{broken}}\n{status}Found RC allowed true\n"),
+                false,
+            ),
+        ] {
+            let runner = FakeRunner::default()
+                .with(
+                    &entering_the_directory(),
+                    &exported(&[("INVENTED_PROBE", "captured")]),
+                )
+                .with(ALLOWED_OR_NOT, &answer);
+            let result = tracker_env(&runner, &entered_with_direnv(), None, None);
+            if approved {
+                assert_eq!(
+                    result.unwrap().get("INVENTED_PROBE").map(String::as_str),
+                    Some("captured")
+                );
+            } else {
+                assert_eq!(
+                    result.unwrap_err(),
+                    OpenFailure::NoEnvironment,
+                    "{answer:?}"
+                );
+            }
         }
     }
 

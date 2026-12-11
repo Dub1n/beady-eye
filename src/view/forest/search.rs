@@ -239,9 +239,11 @@ impl<'a> Walked<'a> {
         facts: &'a Facts,
         rooted: &[Rooted],
         sought: Sought,
+        workspace: Option<&str>,
     ) -> Self {
         let mut walks: Vec<Walk> = layout::walked(snapshot, rooted)
             .into_iter()
+            .filter(|(tree, _)| workspace.is_none_or(|project| tree.project == project))
             .map(|(tree, way)| Walk::new(tree, facts.tree(&root_key(tree)), way))
             .collect();
         let totals = walks.iter_mut().map(|walk| walk.total(&sought)).collect();

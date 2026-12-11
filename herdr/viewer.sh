@@ -3,19 +3,22 @@
 set -eu
 
 viewer_dir="$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)"
-if [ -n "${HOME:-}" ]; then
+if ! command -v bd >/dev/null 2>&1 &&
+  [ -n "${HOME:-}" ] && [ -f "$HOME/.local/bin/bd" ] && [ -x "$HOME/.local/bin/bd" ]; then
   PATH="${PATH:+$PATH:}$HOME/.local/bin"
   export PATH
 fi
 
 # Only the plugin's default launch uses this opt-in. A standalone invocation
 # or a caller passing arguments retains its normal command-line/config rules.
-if [ "$#" -eq 0 ] && [ -n "${HERDR_PLUGIN_CONFIG_DIR:-}" ] &&
-    [ -f "$HERDR_PLUGIN_CONFIG_DIR/changes-socket" ]; then
-  socket="$(cat "$HERDR_PLUGIN_CONFIG_DIR/changes-socket")"
-  case "$socket" in
-    /*) set -- --socket "$socket" ;;
-    *) echo 'beady-eye: changes-socket must name an absolute socket path' >&2; exit 2 ;;
-  esac
+if [ "$#" -eq 0 ] && [ -n "${HERDR_PLUGIN_CONFIG_DIR:-}" ]; then
+  set -- --start-in-project
+  if [ -f "$HERDR_PLUGIN_CONFIG_DIR/changes-socket" ]; then
+    socket="$(cat "$HERDR_PLUGIN_CONFIG_DIR/changes-socket")"
+    case "$socket" in
+      /*) set -- "$@" --socket "$socket" ;;
+      *) echo 'beady-eye: changes-socket must name an absolute socket path' >&2; exit 2 ;;
+    esac
+  fi
 fi
 exec "$viewer_dir/bdi-real" "$@"

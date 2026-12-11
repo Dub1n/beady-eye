@@ -307,6 +307,11 @@ pub fn draw(
         if let Some(at) = visible.at {
             if let Some(line) = lines.get(at) {
                 let drawn = fitted(line, widths, &layout, &reads);
+                let drawn = if forest.row_hidden(at) {
+                    drawn.hidden()
+                } else {
+                    drawn
+                };
                 frame.render_widget(
                     if at == selected {
                         drawn.selected()
@@ -403,11 +408,10 @@ pub(super) fn fitted(
         _ => true,
     };
     let prefix = if hide && under_project {
-        if matches!(&line.content, Content::Group(_)) && line.depth == 1 {
-            format!(
-                "{} ",
-                lines::marker_with(line.folded.unwrap_or(true), layout.ascii)
-            )
+        if matches!(&line.content, Content::Group(group) if group.kind == lines::GroupKind::HiddenTrees)
+            && line.depth == 1
+        {
+            lines::marker_with(line.folded.unwrap_or(true), layout.ascii).to_string()
         } else {
             line.prefix
                 .chars()
@@ -419,10 +423,11 @@ pub(super) fn fitted(
     };
     let prefix = if layout.compact && matches!(&line.content, Content::Project(_)) {
         format!(" {prefix}")
-    } else if layout.compact && matches!(&line.content, Content::Group(_)) {
-        // Move even a tight elbow's arrow; reuse a following gap if present.
+    } else if layout.compact
+        && matches!(&line.content, Content::Group(group) if group.kind == lines::GroupKind::HiddenTrees)
+    {
         if let Some(at) = prefix.find(['▸', '▾', '>', 'v']) {
-            let arrow = prefix[at..].chars().next().unwrap();
+            let arrow = prefix[at..].chars().next().unwrap_or_default();
             let after = &prefix[at + arrow.len_utf8()..];
             format!(
                 "{} {arrow}{}",
@@ -454,7 +459,16 @@ pub(super) fn fitted(
             let (said, style) = finding(*note);
             sentence(&prefix, said, style)
         }
-        Content::Group(group) => group_line(&prefix, group),
+        Content::Group(group) => {
+            let prefix = if group.kind == lines::GroupKind::HiddenTrees {
+                prefix
+            } else if line.depth == 0 || (layout.compact && line.depth == 1) {
+                String::new()
+            } else {
+                prefix.replace(['▾', '▸', '>'], " ")
+            };
+            group_line(&prefix, group, line.folded, layout.ascii)
+        }
         Content::Item(item) => item_line(&prefix, item),
         Content::Scoped { project } => scoped_line(&prefix, project),
         Content::Section { section, count } => {
@@ -484,7 +498,7 @@ fn finding(note: Note) -> (String, Style) {
         Note::Cycle(count) => phrase::cycle(count),
         Note::ToCheck(count) => phrase::to_check_in_the_forest(count),
         Note::Unread(count) => phrase::unread_trees(count),
-        Note::FailedProjects(count) => phrase::failed_projects(count),
+        Note::FailedProjects(count) => format!("{count} {}", phrase::failed_projects(count)),
         Note::NoRoots => return (phrase::no_roots().to_string(), palette::PLAIN),
     };
     (format!("{WARNING} {said}"), palette::ATTENTION)
@@ -670,6 +684,7 @@ mod tests {
     /// A project whose roots all read, so its line is its name and its counts.
     pub(super) fn project(name: &str, counts: Counts) -> ProjectLine {
         ProjectLine {
+            failure: None,
             project: name.into(),
             counts,
             every_root_read: true,
@@ -1258,7 +1273,7 @@ mod tests {
             [
                 "▾ summit-works  ⚠ 30s ago                                                    ",
                 "  ├── ⚠ smt-4kd3p  the tracker did not answer                                ",
-                "  └── ⚠ 1 unclaimed pane                                                     ",
+                "  └── (1)▾ unclaimed pane                                                    ",
                 "      └── ◍ wCM:p9 working  /tmp/bdi-ground/summit-works                     ",
             ]
         );
@@ -1618,7 +1633,15 @@ mod compact_controls {
                             )
                             .rows()
                             .remove(0);
-                            if hidden {
+                            if kind == GroupKind::Unattributed {
+                                assert!(
+                                    text.starts_with(&format!(
+                                        "(3){}unclaimed panes",
+                                        lines::marker_with(open, ascii)
+                                    )),
+                                    "{mode:?}: {text}"
+                                );
+                            } else if hidden {
                                 assert!(
                                     text.starts_with(&format!(
                                         " {}",

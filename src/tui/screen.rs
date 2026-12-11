@@ -140,7 +140,7 @@ impl Retiring {
 struct Shown {
     forest: Forest,
     bindings_offset: usize,
-    last_click: Option<(BeadKey, std::time::Instant)>,
+    last_click: Option<LastClick>,
     clicked_details: bool,
     panes: Box<dyn Panes>,
     /// Where the terminal's clipboard is written: the terminal itself, by
@@ -207,7 +207,7 @@ struct Shown {
     /// following a reference moves the selection, and a guard reading the
     /// bead a reader has left would take the window down on the very move
     /// they asked for.
-    viewing: Option<BeadKey>,
+    viewing: Option<ViewedLine>,
     /// The beads followed to reach the one the window is on, each with where
     /// the window was looking when it was left, most recent last.
     ///
@@ -226,6 +226,25 @@ struct Shown {
     standing: Vec<Notice>,
     /// What was settled before the first collection, said until it retires.
     at_startup: Retiring,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum ViewedLine {
+    Bead(BeadKey),
+    Project(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum ClickedLine {
+    Bead(BeadKey),
+    Project(String),
+}
+
+#[derive(Debug)]
+struct LastClick {
+    line: ClickedLine,
+    at: std::time::Instant,
+    folded: Option<bool>,
 }
 
 /// Where the band under the forest is with the read it is waiting on.
@@ -593,38 +612,80 @@ impl Shown {
         self.forest.fit(bands.forest.height as usize);
 
         let at = draw::forest_line_at(bands.forest, &self.forest, &self.drawing.layout, row);
-        let key = at
-            .and_then(|at| self.forest.lines().get(at))
-            .and_then(|line| line.bead())
-            .cloned();
+        let clicked = at.and_then(|at| {
+            self.forest.lines().get(at).and_then(|line| {
+                let target = match &line.content {
+                    crate::view::lines::Content::Project(project) => {
+                        Some(ClickedLine::Project(project.project.clone()))
+                    }
+                    _ => line.bead().cloned().map(ClickedLine::Bead),
+                }?;
+                Some((target, line.folded))
+            })
+        });
         let now = std::time::Instant::now();
-        if let Some(key) = key {
-            let double = self.last_click.as_ref().is_some_and(|(old, time)| {
-                *old == key && now.duration_since(*time) <= Duration::from_millis(400)
+        if let Some((clicked, folded)) = clicked {
+            let double = self.last_click.as_ref().is_some_and(|previous| {
+                previous.line == clicked
+                    && now.duration_since(previous.at) <= Duration::from_millis(400)
             });
-            self.last_click = Some((key, now));
             if double {
-                self.last_click = None;
+                let previous_fold = self.last_click.take().and_then(|previous| previous.folded);
                 if let Some(at) = at {
                     self.select(at);
                 }
-                self.clicked_details = true;
-                return true;
+                if matches!(&clicked, ClickedLine::Project(_))
+                    && previous_fold.is_some_and(|folded| {
+                        self.forest
+                            .lines()
+                            .get(self.forest.selected_line())
+                            .is_some_and(|line| line.folded != Some(folded))
+                    })
+                {
+                    self.apply(Action::ToggleFold);
+                }
+                if matches!(&clicked, ClickedLine::Bead(_) | ClickedLine::Project(_)) {
+                    self.clicked_details = true;
+                    return true;
+                }
+            } else {
+                self.last_click = Some(LastClick {
+                    line: clicked,
+                    at: now,
+                    folded,
+                });
             }
         } else {
             self.last_click = None;
         }
-        match draw::forest_line_at(bands.forest, &self.forest, &self.drawing.layout, row) {
-            Some(at)
-                if at == self.forest.selected_line()
-                    && self.forest.lines().get(at).is_some_and(|line| {
-                        line.folded.is_some()
-                            && matches!(line.content, crate::view::lines::Content::Bead(_))
-                    }) =>
-            {
+        let fold = at.and_then(|at| {
+            self.forest.lines().get(at).map(|line| {
+                (
+                    at,
+                    line.folded,
+                    matches!(
+                        line.content,
+                        crate::view::lines::Content::Project(_)
+                            | crate::view::lines::Content::Group(_)
+                    ),
+                    matches!(line.content, crate::view::lines::Content::Bead(_)),
+                )
+            })
+        });
+        match fold {
+            Some((at, Some(folded), true, _)) => {
+                let selected = self.select(at);
+                let folded = self.apply(if !folded {
+                    Action::ExpandOrChild
+                } else {
+                    Action::ToggleFold
+                });
+                selected || folded
+            }
+            Some((at, Some(_), false, true)) if at == self.forest.selected_line() => {
                 self.apply(Action::ToggleFold)
             }
-            Some(at) => self.select(at),
+            Some((at, _, _, _)) => self.select(at),
             // The tail is an echo of a pane and the key row is a legend.
             // Neither holds anything the selection could sit on, and a row
             // past the last line of the forest holds nothing at all.
@@ -890,10 +951,10 @@ impl Shown {
         // starts from its top: the view a reader scrolled to the end of was
         // another bead's. A row with no bead behind it changes nothing.
         if action == Action::ShowBead {
-            let opened = show::selected(&self.forest).is_some();
+            let opened = self.selected_view().is_some();
             if opened {
                 self.show = Show::default();
-                self.viewing = self.selected_bead().cloned();
+                self.viewing = self.selected_view();
                 // The way back out of a window is the forest it was opened
                 // over, whatever the last one was opened over.
                 self.trail.clear();
@@ -950,7 +1011,7 @@ impl Shown {
 
     /// Whether the selection is still on the bead the view was opened on.
     fn bead_still_shown(&self) -> bool {
-        self.viewing.is_some() && self.viewing.as_ref() == self.selected_bead()
+        self.viewing == self.selected_view()
     }
 
     /// Put the selected bead's id on the terminal's clipboard and say so at
@@ -1047,7 +1108,7 @@ impl Shown {
         }
         self.trail.push((came_from, self.show.clone()));
         self.show = Show::default();
-        self.viewing = Some(key);
+        self.viewing = Some(ViewedLine::Bead(key));
         self.moved(true);
         true
     }
@@ -1067,7 +1128,7 @@ impl Shown {
         while let Some((place, show)) = self.trail.pop() {
             if self.forest.go_to_place(&place) {
                 self.show = show;
-                self.viewing = self.selected_bead().cloned();
+                self.viewing = self.selected_view();
                 self.settle_ring();
                 self.moved(true);
                 return true;
@@ -1080,6 +1141,19 @@ impl Shown {
     /// which carries its root.
     fn selected_bead(&self) -> Option<&BeadKey> {
         self.forest.lines().get(self.forest.selected_line())?.bead()
+    }
+
+    fn selected_view(&self) -> Option<ViewedLine> {
+        let line = self.forest.lines().get(self.forest.selected_line())?;
+        match &line.content {
+            crate::view::lines::Content::Project(project) => {
+                Some(ViewedLine::Project(project.project.clone()))
+            }
+            crate::view::lines::Content::Bead(_) | crate::view::lines::Content::Waiting(_) => {
+                self.selected_bead().cloned().map(ViewedLine::Bead)
+            }
+            _ => None,
+        }
     }
 }
 
@@ -1161,6 +1235,10 @@ impl Screen {
         self.shown.forest.focus_when_drawn(beads);
     }
 
+    pub(super) fn focus_project(&mut self, project: Option<String>) {
+        self.shown.forest.focus_project(project);
+    }
+
     /// Start in the ready list, as `r` would put it there.
     pub(super) fn list_ready(&mut self) {
         self.shown.apply(Action::ToggleReadyList);
@@ -1231,7 +1309,17 @@ fn paint(
         forest.fit(bands.forest.height as usize);
     }
     draw::draw(frame, bands, forest, layout, collecting, lapsed, now, foot);
-    draw::draw_tail(frame, bands.tail, tail);
+    let context_preview =
+        crate::view::tail::target(forest).pane().is_none() && matches!(&tail.tail, Tail::Silent(_));
+    if context_preview {
+        if let Some(line) = forest.lines().get(forest.selected_line()) {
+            show::preview(frame, bands.tail, line, forest, layout);
+        } else {
+            draw::draw_tail(frame, bands.tail, tail);
+        }
+    } else {
+        draw::draw_tail(frame, bands.tail, tail);
+    }
     match over {
         Over::Nothing => {}
         Over::Bindings => crate::view::bindings::key_bindings(frame, frame.area(), &bindings()),
@@ -1239,7 +1327,14 @@ fn paint(
             key_bindings_from(frame, frame.area(), &bindings(), offset)
         }
         Over::Bead(show) => {
-            if let Some(node) = show::selected(forest) {
+            let selected = forest.lines().get(forest.selected_line());
+            if let Some(crate::view::lines::Line {
+                content: crate::view::lines::Content::Project(project),
+                ..
+            }) = selected
+            {
+                show::show_project(frame, frame.area(), project, show);
+            } else if let Some(node) = show::selected(forest) {
                 let mentioned = show::mentioned(forest, node);
                 // Whether a bead this one names can be gone to is the
                 // forest's to answer, and the window asks it of each of them:
@@ -1277,6 +1372,22 @@ enum Over<'a> {
 /// row where it was.
 fn keys_under(over: &Over<'_>, forest: &Forest) -> Vec<String> {
     match over {
+        Over::Bead(_)
+            if matches!(
+                forest
+                    .lines()
+                    .get(forest.selected_line())
+                    .map(|line| &line.content),
+                Some(crate::view::lines::Content::Project(_))
+            ) =>
+        {
+            bead_key_rows()
+                .into_iter()
+                .rev()
+                .nth(1)
+                .into_iter()
+                .collect()
+        }
         Over::Bead(_) => bead_key_rows(),
         Over::Nothing | Over::Bindings | Over::ScrolledBindings(_) => {
             let state = forest.footer_state();
@@ -1699,13 +1810,15 @@ mod tests {
         assert_eq!(
             window_inner(80, bindings().len() as u16 + 3),
             vec![
-                "  Enter     show the selected bead, or focus its pane from the bead view",
+                "  Enter     show bead or workspace details; in bead details, focus its pane",
                 "  f         focus the selected bead's pane",
-                "  Space     show the selected bead, as Enter",
+                "  Space     show details, as Enter",
                 "  o         fold or unfold the selected node",
                 "  a         show every tree in the collected snapshot",
                 "  z         show or hide completed beads within the current scope",
                 "  x         show or hide records excluded by configured rules",
+                "  h         hide the selected row, or unhide it when revealed",
+                "  Shift+H   show or hide manually hidden rows",
                 "  ?         show these key bindings",
                 "  b         switch ownership tree and dependency graph",
                 "  r         list only ready beads, in the forest or a view; again for all",
@@ -1715,7 +1828,7 @@ mod tests {
                 "  S         cycle which copy of a bead opens, across the whole forest",
                 "  F         draw the selected bead as the only root, or put the forest back",
                 "  ^Space    set the selected bead as the displayed root",
-                "  t         hide or show the pane's output under the forest",
+                "  t         hide or show the preview under the forest",
                 "  /, ^F     find part of a bead's id or title, wherever the forest draws it",
                 "  n, ^G     go to the next bead matching the search",
                 "  N, ^T     go to the one before it",
@@ -1733,11 +1846,11 @@ mod tests {
                 "  Down, j   move down one row",
                 "  Up, k     move up one row",
                 "  Right, l  expand, then select the first child",
-                "  Left, h   collapse, then select the parent",
+                "  Left      collapse, then select the parent",
                 "  ^D, PgDn  move down half a screen",
                 "  ^U, PgUp  move up half a screen",
-                "  BkSp      reveal the displayed root's parent level",
-                "  Home, H   restore the default current-work forest",
+                "  BkSp      go up one bead level, or from the project to all projects",
+                "  Home      restore the default current-work forest",
                 "  g         move to the first row",
                 "  End, G    move to the last row",
                 "  Mouse     double-click: details; Alt+click: root; Ctrl+click: parent",
@@ -1777,7 +1890,7 @@ mod tests {
 
         assert_eq!(row_naming(&drawn, "q, ^C"), "  q, ^C     quit");
         assert_eq!(
-            drawn[0], "  Enter     show the selected bead,…",
+            drawn[0], "  Enter     show bead or workspace …",
             "a line too long for forty columns, cut with the cut marked"
         );
         assert_eq!(
@@ -2681,18 +2794,107 @@ mod tests {
         );
     }
 
-    /// A project's line is not a bead, so there is nothing to show: Enter
-    /// there does nothing and says nothing, the same as before.
     #[test]
-    fn enter_on_a_row_that_is_not_a_bead_does_nothing() {
+    fn enter_on_a_workspace_opens_its_details() {
         let mut shown = shown(a_described_grove(6));
         assert!(shown.select(0), "onto the project's own line");
         assert_eq!(cursor(&shown), None);
-        let before = forest_band(&mut shown, 80, 24);
 
-        assert!(!shown.apply(Action::ShowBead));
+        assert!(shown.apply(Action::ShowBead));
 
-        assert_eq!(forest_band(&mut shown, 80, 24), before);
+        let frame = bead_view(&mut shown, 80, 24);
+        assert!(frame.iter().any(|row| row.contains("Workspace · grove")));
+        assert!(!frame
+            .iter()
+            .any(|row| row.contains("configured roots were read")));
+        let page = bead_page(&mut shown, 80, 24);
+        assert!(page.iter().any(|row| row.contains("Beads:")));
+    }
+
+    #[test]
+    fn workspace_details_footer_has_only_back_and_help_keys() {
+        let mut workspace = shown(a_grove(4));
+        assert!(workspace.select(0));
+        assert!(workspace.apply(Action::ShowBead));
+        let keys = keys_under(&Over::Bead(&mut workspace.show), &workspace.forest);
+        assert_eq!(keys, ["Esc back   ? keys"]);
+
+        let mut bead_view = shown(a_grove(4));
+        let keys = keys_under(&Over::Bead(&mut bead_view.show), &bead_view.forest);
+        assert_eq!(keys, bead_key_rows());
+    }
+
+    #[test]
+    fn a_bare_bead_preview_names_its_full_id_and_issue_type() {
+        let mut snapshot = a_grove(4);
+        let mut tree = (*snapshot.collected[0]).clone();
+        tree.beads[0]
+            .labels
+            .push("invented-preview-label".to_string());
+        tree.beads[0].created_by = Some("invented-preview-author".to_string());
+        tree.beads[0].created_at = Some(an_instant());
+        let tree = Arc::new(tree);
+        snapshot.trees = vec![Arc::clone(&tree)];
+        snapshot.collected = vec![tree];
+
+        for width in [40, 92] {
+            let mut forest = forest::flatten(snapshot.clone());
+            let rows = screen_of(
+                &mut forest,
+                &Tail::Silent(phrase::no_agent_to_tail()),
+                width,
+                40,
+                Over::Nothing,
+            )
+            .rows();
+            assert!(
+                rows.iter().any(|row| row.contains("grv-1 · P2 · task")),
+                "a bare bead needs useful context at {width} columns: {rows:#?}"
+            );
+            assert!(
+                rows.iter().all(|row| !row.contains("no pane")),
+                "the old no-pane sentence should not precede context: {rows:#?}"
+            );
+            for detail in [
+                "invented-preview-label",
+                "Created by: invented-preview-author",
+                "created 2026-08-30",
+                "ready",
+            ] {
+                assert!(
+                    rows.iter().any(|row| row.contains(detail)),
+                    "{detail:?} is missing at {width} columns: {rows:#?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn toggling_the_preview_hides_and_reveals_bare_bead_context() {
+        let mut shown = shown(a_grove(4));
+        let draw = |shown: &mut Shown| {
+            painted(
+                &mut shown.forest,
+                &shown.tail,
+                shown.tail_band,
+                Over::Nothing,
+                Pressed::default(),
+                &[],
+                &[],
+                92,
+                40,
+            )
+            .rows()
+        };
+
+        let visible = draw(&mut shown);
+        assert!(visible.iter().any(|row| row.contains("task")));
+        assert!(shown.apply(Action::ToggleTail));
+        let hidden = draw(&mut shown);
+        assert!(!hidden.iter().any(|row| row.contains("task")));
+        assert!(shown.apply(Action::ToggleTail));
+        let revealed = draw(&mut shown);
+        assert!(revealed.iter().any(|row| row.contains("task")));
     }
 
     /// Put the selection on the hidden grove's row: the line over its
@@ -4002,9 +4204,8 @@ mod tests {
         assert_eq!(shown.forest.lines().widths().of(&Cell::Id), 0);
     }
 
-    /// The style `bdi`'s own sentence on the band is drawn in, off the
-    /// screen's real draw rather than a palette handed a background: what
-    /// this is about is the background that draw reaches the band with.
+    /// The style of a linked pane's read error is drawn in, off the screen's
+    /// real draw rather than a palette handed a background.
     fn the_bands_sentence_style(screen: &mut Screen<TestBackend>) -> Style {
         let Tail::Silent(sentence) = screen.shown.tail.clone() else {
             panic!(
@@ -4026,17 +4227,17 @@ mod tests {
         run.style
     }
 
-    /// A `[theme] background` written under a running `bdi` reaches the band,
-    /// whose sentence is the one thing on the screen the background decides.
-    /// `palette::voice` answers about a background handed to it; what this
-    /// pins is that the one handed to it is the reload's, not the run's.
+    /// Context replaces the generic no-pane sentence. A read error for a
+    /// linked pane still reaches the band and keeps the configured voice.
     #[test]
-    fn a_background_written_under_a_running_bdi_reaches_the_band() {
+    fn a_background_written_under_a_running_bdi_reaches_a_linked_pane_error() {
+        let mut shown = shown(a_staffed_grove(2));
+        shown.tail = Tail::Silent("the linked pane could not be read");
         let mut screen = Screen {
             terminal: ManuallyDrop::new(
                 Terminal::new(TestBackend::new(60, 12)).expect("a test backend"),
             ),
-            shown: shown(a_grove(2)),
+            shown,
         };
         let dark = the_bands_sentence_style(&mut screen);
         assert!(

@@ -31,16 +31,14 @@ cp "$BINARY_FIXTURE" "$target/release/bdi"
 EOF
 cat >"$tmp/bdi-real" <<'EOF'
 #!/bin/sh
-printf 'path=%s\nprecedence=%s\nfallback=%s\n' "$PATH" "$(command -v precedence)" "$(command -v fallback)"
+printf 'path=%s\nbd=%s\n' "$PATH" "$(command -v bd)"
 printf 'arg=<%s>\n' "$@"
 exit "${BINARY_STATUS:-0}"
 EOF
 chmod +x "$tmp/fake-bin/cargo" "$tmp/bdi-real"
 
-printf '#!/bin/sh\nexit 0\n' >"$tmp/fake-bin/precedence"
-printf '#!/bin/sh\nexit 0\n' >"$tmp/home/.local/bin/precedence"
-printf '#!/bin/sh\nexit 0\n' >"$tmp/home/.local/bin/fallback"
-chmod +x "$tmp/fake-bin/precedence" "$tmp/home/.local/bin/"*
+printf '#!/bin/sh\nexit 0\n' >"$tmp/home/.local/bin/bd"
+chmod +x "$tmp/home/.local/bin/bd"
 
 (
   cd "$repo"
@@ -55,10 +53,13 @@ chmod +x "$tmp/fake-bin/precedence" "$tmp/home/.local/bin/"*
 )
 [ -x "$repo/bin/bdi" ] && [ -x "$repo/bin/bdi-real" ]
 output="$(HOME="$tmp/home" PATH="$tmp/fake-bin:/usr/bin:/bin" "$tmp/linked-bin/bdi" 'two words' --flag)"
-printf '%s\n' "$output" | grep -F "precedence=$tmp/fake-bin/precedence" >/dev/null
-printf '%s\n' "$output" | grep -F "fallback=$tmp/home/.local/bin/fallback" >/dev/null
+printf '%s\n' "$output" | grep -Fx "bd=$tmp/home/.local/bin/bd" >/dev/null
 printf '%s\n' "$output" | grep -F 'arg=<two words>' >/dev/null
 printf '%s\n' "$output" | grep -F 'arg=<--flag>' >/dev/null
+cp "$tmp/home/.local/bin/bd" "$tmp/fake-bin/bd"
+output="$(HOME="$tmp/home" PATH="$tmp/fake-bin:/usr/bin:/bin" "$tmp/linked-bin/bdi")"
+printf '%s\n' "$output" | grep -Fx "bd=$tmp/fake-bin/bd" >/dev/null
+printf '%s\n' "$output" | grep -Fx "path=$tmp/fake-bin:/usr/bin:/bin" >/dev/null
 if HOME="$tmp/home" PATH="$tmp/fake-bin:/usr/bin:/bin" BINARY_STATUS=23 "$tmp/linked-bin/bdi" >/dev/null 2>&1; then
   echo 'viewer wrapper did not preserve the binary exit status' >&2
   exit 1
@@ -191,11 +192,12 @@ if sh "$setup" private-socket "$tmp/other/changes.sock"; then
 fi
 [ "$(cat "$HERDR_PLUGIN_CONFIG_DIR/changes-socket")" = "$socket" ]
 output="$(HOME="$tmp/home" "$tmp/linked-bin/bdi")"
+printf '%s\n' "$output" | grep -Fx 'arg=<--start-in-project>' >/dev/null
 printf '%s\n' "$output" | grep -Fx 'arg=<--socket>' >/dev/null
 printf '%s\n' "$output" | grep -Fx "arg=<$socket>" >/dev/null
 output="$(HOME="$tmp/home" "$tmp/linked-bin/bdi" --version)"
 printf '%s\n' "$output" | grep -Fx 'arg=<--version>' >/dev/null
-if printf '%s\n' "$output" | grep -Fx 'arg=<--socket>' >/dev/null; then
+if printf '%s\n' "$output" | grep -Ex 'arg=<--(socket|start-in-project)>' >/dev/null; then
   echo 'the installed wrapper changed an explicit command line' >&2
   exit 1
 fi

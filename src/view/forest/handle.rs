@@ -37,6 +37,20 @@ pub(super) enum Handle {
     Waiting(Vec<BeadKey>),
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum HiddenKey {
+    Bead(BeadKey),
+    Row(Handle),
+}
+
+pub(super) fn hidden_key(line: &Line) -> Option<HiddenKey> {
+    let handle = handle_of(line)?;
+    Some(match handle {
+        Handle::Bead(place) | Handle::Unread(place) => HiddenKey::Bead(place.key().clone()),
+        handle => HiddenKey::Row(handle),
+    })
+}
+
 /// What one thing in a group is known by.
 ///
 /// A handle has to be an identity the thing still has after the next collect,

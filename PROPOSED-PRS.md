@@ -5,7 +5,31 @@ are ready to submit or that the maintainer has agreed to them. Each proposal mus
 stand on its own against upstream, with its own rationale, tests and CI evidence.
 The fork can continue evolving while individual proposals are prepared.
 
+## Optional checkout shell
+
+The developer hook is an opt-in `.envrc.example`. It keeps local settings
+without Nix and retains `nix develop` and the selected shell when Nix is
+available. This does not change the Viewer's treatment of active hooks.
+Extract independently of Viewer changes; run the contribution checks and
+verify opt-in activation on both toolchains before proposing upstream.
+
+## Viewer workspace controls
+
+Treat workspace focus, counted diagnostics and workspace details as
+presentation over the acquired snapshot. Keep project-qualified identity,
+leave global diagnostics at all-workspaces scope, and do not duplicate an
+error already represented by a workspace header. Session-local hidden rows
+and non-pane previews can be extracted separately. Retain focused launch
+and widening, narrow and wide PTY interactions, and coverage for read errors.
+Check upstream shortcuts and the shared contribution gate before extracting.
+
 ## Startup recovery and honest source diagnostics
+
+For the fork's installed Herdr launcher, keep a `bd` already on PATH and
+use the local executable directory only when it contains an executable
+`bd` and the inherited PATH has none. Preserve standalone arguments and the
+opt-in changes socket. Any extraction should keep the
+launcher behavior and its startup tests together.
 
 Extract the passive diagnostics and Herdr executable selection independently:
 report CLI startup, invalid session lists, Dolt connection failures and

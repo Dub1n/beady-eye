@@ -6,6 +6,68 @@ use terminal::shims::ShimmedTracker;
 use terminal::{a_home_naming_one_project_settled, ENTER_ALTERNATE_SCREEN};
 
 #[test]
+fn viewer_hides_and_restores_a_non_pane_row_at_terminal_widths() {
+    for cols in [40, 92] {
+        let home = a_home_naming_one_project_settled(
+            "manual-hiding",
+            "[row]\ncompact=true\nshow_ids=false\n",
+        );
+        let tracker = ShimmedTracker::beside(&home);
+        tracker.holds(
+            r#"[{"id":"ark-inventory","title":"Inspect the ferry","status":"open",
+                 "priority":2,"issue_type":"task","description":"Count the lifebuoys."}]"#,
+        );
+        let mut app =
+            Driven::bdi_with_arguments(24, cols, home, &["--all"], &tracker.environment());
+        app.read_until(ENTER_ALTERNATE_SCREEN, GIVING_UP);
+        app.read_until(b"ferry", GIVING_UP);
+        let selected = app.send(b"/ark-inventory\r");
+        app.answer_to(selected, GIVING_UP);
+        let resize = app.resize(25, cols);
+        let screen = app.answer_to(resize, GIVING_UP);
+        assert!(
+            terminal::rows_drawn(&screen)
+                .iter()
+                .any(|row| row.contains("Count the lifebuoys.")),
+            "expected bead detail in the preview at {cols} columns"
+        );
+
+        let hide = app.send(b"h");
+        app.answer_to(hide, GIVING_UP);
+        let resize = app.resize(26, cols);
+        let hidden = app.answer_to(resize, GIVING_UP);
+        assert!(terminal::rows_drawn(&hidden)
+            .iter()
+            .all(|row| !row.contains("Inspect the ferry")));
+        let reveal = app.send(b"H");
+        app.answer_to(reveal, GIVING_UP);
+        let resize = app.resize(27, cols);
+        let revealed = app.answer_to(resize, GIVING_UP);
+        let rows = terminal::rows_drawn(&revealed);
+        assert!(
+            rows.iter()
+                .any(|row| row.contains("Inspect the ferry") && row.trim_end().ends_with("hidden")),
+            "{rows:?}"
+        );
+        let selected = app.send(b"\x1b[C");
+        app.answer_to(selected, GIVING_UP);
+        let restore = app.send(b"h");
+        app.answer_to(restore, GIVING_UP);
+        let stop_revealing = app.send(b"H");
+        app.answer_to(stop_revealing, GIVING_UP);
+        let resize = app.resize(28, cols);
+        let restored = app.answer_to(resize, GIVING_UP);
+        let rows = terminal::rows_drawn(&restored);
+        assert!(
+            rows.iter()
+                .any(|row| row.contains("Inspect the ferry") && !row.trim_end().ends_with("hidden")),
+            "{rows:?}"
+        );
+        app.send(b"q");
+    }
+}
+
+#[test]
 fn active_headless_worker_counts_without_an_observer() {
     use serde_json::json;
     use std::fs;
@@ -135,6 +197,8 @@ fn compact_native_worker_nickname_is_optional_and_does_not_label_an_aggregate() 
         let repaint = bdi.send(b"/ark-review\r");
         bdi.answer_to(repaint, GIVING_UP);
         let repaint = bdi.send(b"\r");
+        bdi.answer_to(repaint, GIVING_UP);
+        let repaint = bdi.resize(65, 100);
         let screen = bdi.answer_to(repaint, GIVING_UP);
         assert_eq!(
             terminal::window_over(&screen).as_deref(),

@@ -159,6 +159,7 @@ pub struct Fitted {
     compact_tree: bool,
     tree_indent: usize,
     title_gap: usize,
+    hidden: bool,
 }
 
 impl Fitted {
@@ -180,7 +181,13 @@ impl Fitted {
             compact_tree: false,
             tree_indent: 2,
             title_gap: GAP,
+            hidden: false,
         }
+    }
+
+    pub(crate) fn hidden(mut self) -> Self {
+        self.hidden = true;
+        self
     }
 
     /// A branchless fold uses one existing separator cell after its status.
@@ -298,9 +305,39 @@ impl Fitted {
 }
 
 impl Widget for Fitted {
-    fn render(self, area: Rect, buf: &mut Buffer) {
+    fn render(self, mut area: Rect, buf: &mut Buffer) {
         if area.width == 0 || area.height == 0 {
             return;
+        }
+        if self.hidden {
+            let left = columns(&self.identity)
+                + if self.title.is_empty() {
+                    0
+                } else {
+                    self.title_gap + columns(&self.title)
+                };
+            let suffix = if area.width >= 9
+                && (!self.state.is_empty() || left + 3 >= usize::from(area.width.saturating_sub(6)))
+            {
+                " · hidden"
+            } else {
+                "hidden"
+            };
+            let suffix_width = u16::try_from(suffix.chars().count())
+                .unwrap_or(9)
+                .min(area.width);
+            area.width -= suffix_width;
+            Line::styled(suffix, self.whole.patch(palette::QUIET)).render(
+                Rect {
+                    x: area.right(),
+                    width: suffix_width,
+                    ..area
+                },
+                buf,
+            );
+            if area.width == 0 {
+                return;
+            }
         }
         let width = area.width as usize;
 
@@ -664,6 +701,21 @@ fn head_of(text: &str, limit: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hidden_suffix_uses_a_separator_only_when_other_text_needs_one() {
+        let row = |state: Option<&'static str>| {
+            Fitted::new(
+                vec![Span::raw("survey")],
+                Vec::new(),
+                state.into_iter().map(Span::raw).collect(),
+            )
+            .hidden()
+        };
+        assert_eq!(drawn(row(None), 20), "survey        hidden");
+        assert!(drawn(row(None), 15).ends_with(" · hidden"));
+        assert!(drawn(row(Some("1/2")), 24).ends_with("1/2 · hidden"));
+    }
     use pretty_assertions::assert_eq;
     use ratatui::backend::TestBackend;
     use ratatui::widgets::Block as Bordered;

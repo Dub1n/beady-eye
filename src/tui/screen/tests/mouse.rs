@@ -43,6 +43,73 @@ fn selected_parent_click_toggles_and_double_click_requests_details() {
 }
 
 #[test]
+fn clicking_a_folded_workspace_opens_it_like_right_arrow() {
+    let mut shown = shown(a_grove(4));
+    shown.drawing.layout = Layout::default();
+    shown.forest.laid_out_to(shown.drawing.layout.clone());
+    let at = shown
+        .forest
+        .lines()
+        .iter()
+        .position(|line| matches!(line.content, Content::Project(_)))
+        .unwrap();
+    shown.select(at);
+    shown.forest.apply(Action::ToggleFold);
+    assert_eq!(shown.forest.lines()[at].folded, Some(false));
+
+    let screen = Rect::new(0, 0, 80, 24);
+    let row = pointer_row(&shown, screen, at);
+    assert!(shown.clicked(screen, row));
+    assert_eq!(shown.forest.lines()[at].folded, Some(true));
+    assert_eq!(shown.forest.selected_line(), at);
+}
+
+#[test]
+fn clicking_a_folded_group_opens_it_like_right_arrow() {
+    let mut shown = shown(a_hidden_grove_above_a_shown_tree());
+    shown.drawing.layout = Layout::default();
+    shown.forest.laid_out_to(shown.drawing.layout.clone());
+    let at = shown
+        .forest
+        .lines()
+        .iter()
+        .position(|line| {
+            matches!(&line.content, Content::Group(group) if group.kind == GroupKind::HiddenTrees)
+        })
+        .unwrap();
+    assert_eq!(shown.forest.lines()[at].folded, Some(false));
+
+    let screen = Rect::new(0, 0, 80, 24);
+    let row = pointer_row(&shown, screen, at);
+    assert!(shown.clicked(screen, row));
+    assert_eq!(shown.forest.lines()[at].folded, Some(true));
+}
+
+#[test]
+fn workspace_double_click_requests_details() {
+    let mut shown = shown(a_grove(4));
+    shown.drawing.layout = Layout::default();
+    shown.forest.laid_out_to(shown.drawing.layout.clone());
+    let at = shown
+        .forest
+        .lines()
+        .iter()
+        .position(|line| matches!(line.content, Content::Project(_)))
+        .unwrap();
+    shown.select(at);
+    let was_folded = shown.forest.lines()[at].folded;
+
+    let screen = Rect::new(0, 0, 80, 24);
+    let row = pointer_row(&shown, screen, at);
+    assert!(shown.clicked(screen, row));
+    assert_ne!(shown.forest.lines()[at].folded, was_folded);
+    assert!(shown.clicked(screen, row));
+    assert!(shown.clicked_details);
+    assert_eq!(shown.forest.lines()[at].folded, was_folded);
+    assert!(shown.apply(Action::ShowBead));
+}
+
+#[test]
 fn alt_click_sets_the_clicked_bead_as_root_without_toggling_or_requesting_details() {
     let mut shown = shown(a_grove(4));
     shown.drawing.layout = Layout::default();

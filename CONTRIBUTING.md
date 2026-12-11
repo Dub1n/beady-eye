@@ -79,10 +79,14 @@ $ nix develop
 
 That gives you `cargo`, `rustc`, `rustfmt`, `clippy` and `rust-analyzer`, plus
 the `mutation-test-this-change`, `check-before-push` and `conventional-subject`
-commands. With [direnv](https://direnv.net) installed, `direnv allow` puts the
-same shell on every `cd` into the tree.
+commands. If you prefer automatic activation with [direnv](https://direnv.net),
+copy `.envrc.example` to `.envrc`, review it, and run `direnv allow`. The
+active file is ignored; ordinary checkouts do not need direnv approval for
+the Viewer. If you opt in, the Viewer treats the active hook like any other
+project's hook.
 
-Inside it, `cargo build` and `cargo test` work as usual.
+Without Nix, use an installed Rust toolchain. `cargo build` and `cargo test`
+work with either setup; the full Nix contribution checks require Nix.
 
 `plugin/` is the Claude Code plugin's TypeScript workspace, and the dev shell
 gives `bun`, `biome` and `tsc` for it. `nix flake check` runs its typecheck,

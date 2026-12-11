@@ -102,6 +102,11 @@ struct Cli {
     #[arg(long)]
     config: Option<String>,
 
+    /// Focus the launching directory's project in the interactive viewer,
+    /// while keeping other configured projects available.
+    #[arg(long, hide = true)]
+    start_in_project: bool,
+
     /// Read only the projects named, repeating the option for each, from
     /// wherever bdi is started. The ones left out are not read at all,
     /// rather than read and hidden, even where one holds a blocker.
@@ -324,7 +329,13 @@ enum Reading {
 
 impl Reading {
     fn asked_for(cli: &Cli) -> Self {
-        if cli.all_projects {
+        if cli.all_projects
+            || (cli.start_in_project
+                && cli.projects.is_empty()
+                && cli.beads.is_empty()
+                && !cli.json
+                && !cli.each_bead)
+        {
             Reading::EveryProject
         } else if cli.projects.is_empty() {
             Reading::WhereBdiWasStarted
@@ -414,6 +425,21 @@ pub fn run() -> anyhow::Result<ExitCode> {
             &launch,
         ),
     }?;
+
+    let starting_project = if cli.start_in_project
+        && !cli.all_projects
+        && cli.projects.is_empty()
+        && cli.beads.is_empty()
+        && !cli.json
+        && !cli.each_bead
+    {
+        match discovery::scoped_to_the_directory(cfg.clone(), &RealRunner, &cwd).scope {
+            crate::config::Scope::Directory { project, .. } => Some(project),
+            _ => None,
+        }
+    } else {
+        None
+    };
 
     let filter = if cli.all {
         Filter::All
@@ -528,6 +554,7 @@ pub fn run() -> anyhow::Result<ExitCode> {
     let listing = Arc::clone(&agents);
     crate::tui::run(
         &started_on,
+        starting_project,
         filter,
         cli.ready,
         arms,
