@@ -22,6 +22,9 @@ error already represented by a workspace header. Session-local hidden rows
 and non-pane previews can be extracted separately. Retain focused launch
 and widening, narrow and wide PTY interactions, and coverage for read errors.
 Check upstream shortcuts and the shared contribution gate before extracting.
+Carry the corresponding Viewer guide explanations for restored ancestry,
+status-plus-title queries and workspace diagnostics with the features they
+describe. These clarifications do not change runtime behavior.
 
 ## Startup recovery and honest source diagnostics
 

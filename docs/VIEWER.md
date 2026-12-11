@@ -33,13 +33,17 @@ ID)` even when titles or tracker prefixes coincide.
   fixture provenance and optional title rules are reversible display filters.
   Refresh preserves selection, focus and explicit folds where possible.
 - `h` hides the selected row and its subtree for this Viewer session.
-  Shift+H reveals manually hidden rows; press `h` on one to restore it.
-  This does not change tracker records or override other filters.
+  Shift+H reveals manually hidden rows, marked `hidden`; press `h` on one
+  to restore it.
+  Restoring a descendant reveals its ancestor path, not its hidden siblings.
+  This does not change tracker records or override other filters or folds.
 - Enter/Space or double-click opens bead or workspace details. If no pane is
   linked, the preview shows contextual details. A represented workspace's
-  tracker error appears on its header and in its details, not twice.
+  tracker error appears on its header and in its preview and details, not
+  twice. Global diagnostics appear in the all-workspaces view.
   `/` or Ctrl+F searches titles and IDs; optional live filtering keeps
-  ancestor context.
+  ancestor context and keeps the accepted query. For example, `?~ gateway`
+  matches either status marker and requires the title text `gateway`.
   `y` copies the full ID, `t` toggles preview, `f` focuses a linked pane,
   `r` shows ready work and `?` shows scrollable help.
 
@@ -52,6 +56,8 @@ Viewer and does not override a `bd` already on PATH. This checkout does not
 ship an active `.envrc`; the optional developer template is described in
 [Contributing](../CONTRIBUTING.md#getting-a-toolchain).
 Opening the Viewer neither installs the writer nor runs a check.
+Inside a Herdr session the Viewer can use Herdr's absolute `HERDR_BIN_PATH`
+even when `herdr` is not on the pane's `PATH`.
 
 ### Optional Herdr startup
 
@@ -165,6 +171,8 @@ contrast or an active redesign.
 
 Workspace navigation and row presentation:
 
+- [x] Document hidden-row restoration, combined status and title search,
+  workspace diagnostics, and in-session Herdr CLI discovery.
 - [x] Align counted warning groups with bead markers and make header clicks fold/unfold.
 - [x] Scope rerooting to the selected workspace; keep global diagnostics at all-workspaces level.
 - [x] Show a represented workspace's read failure on its header and in details, without a duplicate global row.
