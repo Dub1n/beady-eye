@@ -9,6 +9,7 @@ import { release, version } from "node:os";
 import { createRunContext } from "./harness-observation.mjs";
 import { verifyEvidenceSeal } from "./evidence-seal.mjs";
 import { resolveTrustedFixture } from "./trusted-fixtures.mjs";
+import { projectOrdinarySealInputs } from "./seal-preflight.mjs";
 
 const execute = promisify(execFile);
 const hash = bytes => createHash("sha256").update(bytes).digest("hex");
@@ -65,7 +66,7 @@ export function parseWorkMarker(text) {
 }
 
 export function createWorkTracker({ cwd, actor, binary = "bd", beforeCall, env,
-  allowWslEvidenceChecks = false, trustedFixtures = {} }) {
+  allowWslEvidenceChecks = false, trustedFixtures = {}, readBinding }) {
   const root = path.resolve(cwd);
   if (!actor || actor.length > 160) throw new WorkError("actor", "A bounded session identity is required.");
   const actorFor = attempt => `omo:${attempt}`;
@@ -79,9 +80,11 @@ export function createWorkTracker({ cwd, actor, binary = "bd", beforeCall, env,
       throw new WorkError("scope", "Work inputs must be paths inside this checkout.");
     return path.relative(root, full);
   };
-  async function bd(args, commandActor = actor) {
+  async function bd(args, commandActor = actor, readOnly = false) {
     try {
-      const commandArgs = ["--sandbox", "--actor", commandActor, ...args, "--json"];
+      if (readOnly && args[0] !== "show")
+        throw new WorkError("operation", "Seal preflight permits only exact issue reads.");
+      const commandArgs = ["--sandbox", ...(readOnly ? ["--readonly"] : []), "--actor", commandActor, ...args, "--json"];
       await beforeCall?.({ args: commandArgs });
       const { stdout } = await execute(binary, commandArgs, {
         cwd: root, env: { ...(env ?? process.env), GIT_MASTER: "1" },
@@ -97,13 +100,39 @@ export function createWorkTracker({ cwd, actor, binary = "bd", beforeCall, env,
       throw error;
     }
   }
-  async function issue(id) {
+  async function issue(id, readOnly = false) {
     if (typeof id !== "string" || !/^[a-zA-Z0-9.-]+$/.test(id))
       throw new WorkError("issue", "Invalid work identifier.");
-    const [value] = await bd(["show", id]);
+    const values = await bd(["show", id], actor, readOnly);
+    if (readOnly && (!Array.isArray(values) || values.length !== 1))
+      throw new WorkError("issue", "Seal preflight requires one unambiguous exact work identifier.");
+    const [value] = values;
     if (!value) throw new WorkError("issue", "Work item was not found.");
     if (value.id !== id) throw new WorkError("issue", "Beads resolved a different full work identifier.");
     return value;
+  }
+  async function governed(scope, value, requireChildren = false) {
+    const preparedScope = value.metadata?.qrclipWork?.attempt?.governedScope;
+    if (preparedScope !== undefined) {
+      if (scope !== undefined && !isDeepStrictEqual(scope, preparedScope))
+        throw new WorkError("ownership", "A prepared ownership scope cannot transfer to another path.");
+      scope = preparedScope;
+    }
+    await assertGovernedScope(scope, value, {
+      issue, requireChildren, children: async id => (await bd(["show", id, "--children"]))[id],
+      accepted: async child => {
+        if (child.issue_type === "gate") return true;
+        const work = child.metadata?.qrclipWork;
+        if (work?.version !== 1 || !work.attempt?.id ||
+            child.assignee !== actorFor(work.attempt.id) ||
+            !work.checked?.passed || !work.accepted?.passed ||
+            !isDeepStrictEqual(work.checked.receipt, work.accepted.receipt) ||
+            !(await fresh(work.accepted))) return false;
+        const upstream = await prerequisites(child);
+        return isDeepStrictEqual(upstream.receipts, work.accepted.prerequisites);
+      },
+      fail: () => { throw new WorkError("ownership", "Governed selection, ownership path or required accepted descendants changed."); },
+    });
   }
   async function fingerprint(paths, { includeIgnored = false } = {}) {
     const files = {};
@@ -470,7 +499,24 @@ export function createWorkTracker({ cwd, actor, binary = "bd", beforeCall, env,
     }
     return files;
   }
-  async function prerequisites(value, { admission = false } = {}) {
+  async function ordinaryProof(work, onGeneration) {
+    let proof = work.accepted;
+    for (const generation of work.revalidations || []) {
+      await onGeneration?.(generation, proof);
+      const { receipt, ...record } = generation;
+      const bytes = await readFile(path.join(root, relative(receipt.path)));
+      if (hash(bytes) !== receipt.sha256 || !isDeepStrictEqual(JSON.parse(bytes), record) ||
+          !isDeepStrictEqual(generation.originalReceipt, work.accepted?.receipt) ||
+          !isDeepStrictEqual(generation.previousReceipt, proof?.receipt) ||
+          hash(await readFile(path.join(root, relative(proof.receipt.path)))) !== proof.receipt.sha256)
+        throw new WorkError("revalidation", "Superseding ordinary evidence generation changed.");
+      const retained = mergeRetainedEvidence(proof.retainedEvidence || [], proof.inheritedRetainedEvidence || []);
+      if (retained.length) await verifyRetainedEvidence(retained, performance.now() + 5000);
+      proof = generation.proof;
+    }
+    return proof;
+  }
+  async function prerequisites(value, { admission = false, readOnly = false, onWork, onGeneration, onProof } = {}) {
     const sources = {};
     const paths = [];
     const receipts = {};
@@ -484,9 +530,24 @@ export function createWorkTracker({ cwd, actor, binary = "bd", beforeCall, env,
       throw new WorkError("blocked", "Fixture expansion is missing its first-case blocking dependency.");
     for (const dependency of value.dependencies || []) {
       if (dependency.dependency_type !== "blocks") continue;
-      const parent = await issue(dependency.id);
-      const proof = workData(parent).accepted;
+      const parent = await issue(dependency.id, readOnly);
       const firstCase = fixture?.stage === "expansion" && fixture.firstCase === parent.id;
+      await onWork?.(parent);
+      if (parent.issue_type === "gate" && !firstCase) {
+        if (parent.status !== "closed")
+          throw new WorkError("blocked", `Prerequisite gate ${parent.id} is open.`);
+        // A closed gate is a terminal tracker fact, not ordinary accepted work.
+        // Bind its target and closure generation so a later change invalidates
+        // a prepared dispatch or an already checked acceptance.
+        receipts[parent.id] = hash(JSON.stringify({ gate: parent.id,
+          awaitType: parent.await_type, awaitId: parent.await_id,
+          closedAt: parent.closed_at, metadata: parent.metadata }));
+        continue;
+      }
+      const parentWork = workData(parent);
+      const proof = await ordinaryProof(parentWork,
+        onGeneration && ((generation, previous) => onGeneration(parent.id, generation, previous)));
+      await onProof?.(parent.id, proof);
       const valid = firstCase
         ? workData(parent).fixture?.stage === "first-case" && await milestoneFresh(proof) &&
           (!admission || await fresh(proof))
@@ -501,7 +562,9 @@ export function createWorkTracker({ cwd, actor, binary = "bd", beforeCall, env,
       retainedEvidence = mergeRetainedEvidence(retainedEvidence, inherited);
       const evidencePaths = new Set(inherited.map(entry => entry.path));
       paths.push(...proof.paths.filter(file => !evidencePaths.has(file)));
-      receipts[parent.id] = proof.receipt.sha256;
+      receipts[parent.id] = parentWork.revalidations?.at(-1)?.receipt.sha256 ?? proof.receipt.sha256;
+      for (const generation of parentWork.revalidations || [])
+        protectedArtifacts.push(generation.receipt.path, generation.previousReceipt.path);
       artifactArchives.push(...(workData(parent).artifactArchives || []));
       acceptedProofs.push(proof);
       protectedArtifacts.push(proof.receipt.path, ...evidencePaths, ...Object.keys(proof.firstCase?.artifacts || {}),
@@ -582,10 +645,16 @@ export function createWorkTracker({ cwd, actor, binary = "bd", beforeCall, env,
   }
   return {
     issue, packet,
+    sealPreflight: (id, attempt, options = {}) => projectOrdinarySealInputs({
+      root, id, attempt, options, readBinding, issue: id => issue(id, true),
+      prerequisites, verifyArtifactArchives, fingerprint,
+    }),
     limits: () => ({ ...WORK_HISTORY_LIMITS, fixtureGateVersion: 1,
       recoveryContractVersion: WORK_INTERFACE.recoveryContractVersion, ordinaryRetirementVersion: 1, deadlineContractVersion: 1,
       wslFixtureExceptionVersion: 1, retainedEvidenceCheckVersion: 1,
-      trustedFixtureCheckVersion: 1, evidenceSealVersion: 1, externalEvidenceArchiveVersion: 1 }),
+      trustedFixtureCheckVersion: 1, evidenceSealVersion: 1, externalEvidenceArchiveVersion: 1,
+      ordinaryRevalidationVersion: 1, ordinarySealPreflightVersion: 1,
+      ordinarySealProposalVersion: 1 }),
     async create({ title, objective, paths = [], blockedBy = [], acceptance = "",
       fixture, parent, labels = [], type = "task" }) {
       if (!title || title.length > 160 || !objective || objective.length > 8000)
@@ -680,11 +749,21 @@ export function createWorkTracker({ cwd, actor, binary = "bd", beforeCall, env,
       }
       return packet(id);
     },
-    async recover(id, { assignee, status, reason, confirmedStopped, operation, replacement }) {
+    async recover(id, { assignee, status, reason, confirmedStopped, operation, governedScope,
+      expectedOwner, expectedDispatch, expectedAdmission, replacement }) {
       const value = await issue(id);
+      await governed(governedScope, value);
       const work = workData(value);
       if (work.cancelled || work.superseded)
         throw new WorkError("recovery", "Retired work cannot be recovered or retired again.");
+      if (governedScope !== undefined && (!expectedOwner ||
+          work.attempt?.id !== expectedOwner.id || work.attempt?.mode !== expectedOwner.mode ||
+          work.attempt?.coordinator !== expectedOwner.coordinator ||
+          !isDeepStrictEqual(value.metadata?.qrclipDispatch ?? null, expectedDispatch ?? null) ||
+          (expectedAdmission !== undefined && !isDeepStrictEqual(
+            value.metadata?.qrclipAdmission ?? null, expectedAdmission)) ||
+          work.checked || work.accepted || work.refresh))
+        throw new WorkError("recovery", "Governed recovery evidence no longer matches the exact claim.");
       // null is the explicit caller observation for an unassigned cancellation.
       // Beads omits assignee in show output and accepts "" in its CAS flag.
       const ordinaryRetirement = operation === "cancel-ordinary" || operation === "supersede";
@@ -743,7 +822,7 @@ export function createWorkTracker({ cwd, actor, binary = "bd", beforeCall, env,
                 currentWork.attempt?.id && assignee === actorFor(currentWork.attempt.id) &&
                 currentWork.attempt.coordinator === actor;
               if ((!unprepared && !prepared && !stopped) || current.issue_type === "gate" ||
-                  currentWork.fixture || currentWork.attempt?.governedScope ||
+                  currentWork.fixture || governedScope !== undefined || currentWork.attempt?.governedScope ||
                   (prepared && currentWork.attempt.coordinator !== actor) ||
                   currentWork.checked || currentWork.accepted || currentWork.refresh ||
                   currentWork.revalidations?.length || currentWork.cancelled || currentWork.superseded ||
@@ -798,6 +877,7 @@ export function createWorkTracker({ cwd, actor, binary = "bd", beforeCall, env,
             admission: value.metadata?.qrclipAdmission || null }))
         throw new WorkError("recovery", "Recovery proof changed before reservation; inspect the exclusive recovery owner.");
       activeWork = workData(protectedValue);
+      await governed(governedScope, protectedValue);
       await validate(protectedValue);
       const publishRefresh = async fields => {
         const latest = await issue(id);
@@ -898,6 +978,7 @@ export function createWorkTracker({ cwd, actor, binary = "bd", beforeCall, env,
         ...(operation === "refresh-first-case"
           ? [work.accepted.receipt.path, ...Object.keys(work.accepted.firstCase.artifacts)] : []),
       ])];
+      if (governedScope !== undefined) await governed(governedScope, await issue(id));
       if (ordinaryRetirement) {
         const latest = await issue(id);
         if (latest.assignee !== recovering || latest.status !== "blocked" ||
@@ -943,6 +1024,120 @@ export function createWorkTracker({ cwd, actor, binary = "bd", beforeCall, env,
         throw error;
       }
     },
+    async revalidate(id, { candidate, expectedReceipt, review }) {
+      if (candidate === id || typeof review !== "string" || !review.trim() ||
+          review.length > WORK_INTERFACE.reviewMaxCharacters)
+        throw new WorkError("revalidation", "Supply a distinct accepted candidate and bounded independent review.");
+      const contract = value => ({ description: value.description || "",
+        acceptance: value.acceptance_criteria || "", paths: workData(value).paths,
+        type: value.issue_type, parent: value.parent ?? null, labels: [...(value.labels || [])].sort(),
+        dependencies: (value.dependencies || []).filter(d => d.dependency_type === "blocks")
+          .map(d => d.id).sort() });
+      const snapshot = value => ({ contract: contract(value), work: workData(value),
+        dispatch: value.metadata?.qrclipDispatch ?? null,
+        admission: value.metadata?.qrclipAdmission ?? null });
+      const original = await issue(id);
+      const prior = snapshot(original);
+      const work = prior.work;
+      const previous = await ordinaryProof(work);
+      if (original.status !== "closed" || original.issue_type === "gate" || work.fixture ||
+          work.refresh || !work.accepted?.passed || !previous?.passed ||
+          !isDeepStrictEqual(previous.receipt, expectedReceipt) ||
+          work.revalidations?.length >= 16 || work.attempt?.governedScope ||
+          !isDeepStrictEqual(work.checked, work.accepted) || await fresh(previous) ||
+          [work.accepted, previous].some(proof =>
+            proof.firstCase || proof.fixtureReview || proof.trustedFixture || proof.dedicatedDispatch))
+        throw new WorkError("revalidation", "Require exact closed ordinary accepted proof without fixture or governed authority.");
+      // A candidate uses the normal prepare/check/accept path. It cannot grant
+      // authority to an old actor or replace the original accepted record.
+      const validate = async () => {
+        for (const proof of [work.accepted, previous]) {
+          if (hash(await readFile(path.join(root, relative(proof.receipt.path)))) !== proof.receipt.sha256)
+            throw new WorkError("revalidation", "Original accepted receipt changed.");
+          const retained = mergeRetainedEvidence(proof.retainedEvidence || [], proof.inheritedRetainedEvidence || []);
+          if (retained.length) await verifyRetainedEvidence(retained, performance.now() + 5000);
+        }
+        const replacement = await issue(candidate);
+        const next = workData(replacement);
+        if (replacement.status !== "closed" || replacement.issue_type === "gate" || next.fixture ||
+            next.refresh || next.revalidations || next.attempt?.governedScope ||
+            next.attempt?.coordinator !== actor || next.accepted?.kind !== "functional" ||
+            next.accepted.firstCase || next.accepted.trustedFixture || next.accepted.dedicatedDispatch ||
+            !next.accepted?.checkedBy ||
+            next.accepted.checkedBy === actor ||
+            !isDeepStrictEqual(next.checked, next.accepted) ||
+            !isDeepStrictEqual(contract(replacement), prior.contract) ||
+            !next.accepted.passed || !await fresh(next.accepted))
+          throw new WorkError("revalidation", "Require fresh exact-contract ordinary candidate checked by a distinct session and accepted by this reviewer.");
+        const upstream = await prerequisites(original, { admission: true });
+        const candidateUpstream = await prerequisites(replacement, { admission: true });
+        if (!isDeepStrictEqual(upstream.receipts, next.accepted.prerequisites) ||
+            !isDeepStrictEqual(upstream.receipts, candidateUpstream.receipts))
+          throw new WorkError("revalidation", "Revalidated prerequisites differ from the candidate check.");
+        await verifyArtifactArchives(work);
+        return { proof: next.accepted, attempt: next.attempt };
+      };
+      const replacement = await validate();
+      const owner = `omo:revalidate:${randomUUID()}`;
+      await update(id, ["--if-assignee", original.assignee || "", "--if-status", "closed",
+        "--assignee", owner, "--status", "blocked"], owner);
+      let protectedState;
+      try {
+        const latest = await issue(id);
+        protectedState = snapshot(latest);
+        if (latest.assignee !== owner || latest.status !== "blocked" ||
+            !isDeepStrictEqual(protectedState, prior))
+          throw new WorkError("ownership", "Ordinary proof changed across revalidation reservation.");
+        if (!isDeepStrictEqual(await validate(), replacement))
+          throw new WorkError("revalidation", "Candidate changed during reservation.");
+        const generation = { version: 1, id: randomUUID(), candidate,
+          previousReceipt: previous.receipt, originalReceipt: work.accepted.receipt,
+          proof: replacement.proof, attempt: replacement.attempt,
+          review: { actor, text: review.trim(), reviewedAt: new Date().toISOString() } };
+        // The generation has its own exclusively created durable evidence file.
+        // An interrupted publication retains the file; it never rewrites proof.
+        const directory = await mkdtemp(path.join(root, ".beads", "ordinary-revalidation-"));
+        const file = path.join(directory, "generation.json");
+        const bytes = JSON.stringify(generation) + "\n";
+        const handle = await open(file, "wx", 0o600);
+        try { await handle.writeFile(bytes); await handle.sync(); }
+        finally { await handle.close(); }
+        for (const name of [directory, path.dirname(directory)]) {
+          const handle = await open(name, "r");
+          try { await handle.sync(); } finally { await handle.close(); }
+        }
+        generation.receipt = { path: path.relative(root, file), sha256: hash(bytes) };
+        if (!isDeepStrictEqual(await validate(), replacement))
+          throw new WorkError("revalidation", "Candidate changed before publication.");
+        if (hash(await readFile(file)) !== generation.receipt.sha256)
+          throw new WorkError("revalidation", "Durable generation changed before publication.");
+        const terminal = await issue(id);
+        if (terminal.assignee !== owner || terminal.status !== "blocked" ||
+            !isDeepStrictEqual(snapshot(terminal), prior))
+          throw new WorkError("ownership", "Ordinary proof changed before publication.");
+        await update(id, ["--if-assignee", owner, "--if-status", "blocked",
+          "--assignee", original.assignee || "", "--status", "closed",
+          "--metadata", JSON.stringify({ qrclipWork: { ...work,
+            revalidations: [...(work.revalidations || []), generation] } })], owner);
+        const readback = await issue(id);
+        if (readback.status !== "closed" || readback.assignee !== original.assignee ||
+            !isDeepStrictEqual(contract(readback), prior.contract) ||
+            !isDeepStrictEqual(workData(readback), { ...work,
+              revalidations: [...(work.revalidations || []), generation] }) ||
+            !await fresh(await ordinaryProof(workData(readback))) ||
+            !isDeepStrictEqual((await prerequisites(readback, { admission: true })).receipts,
+              replacement.proof.prerequisites))
+          throw new WorkError("revalidation-readback", "Revalidation publication lacks exact closed readback.");
+        return { id, revalidated: true, generation };
+      } catch (error) {
+        const latest = await issue(id);
+        if (latest.assignee === owner && latest.status === "blocked" &&
+            isDeepStrictEqual(snapshot(latest), protectedState) && isDeepStrictEqual(protectedState, prior))
+          await update(id, ["--if-assignee", owner, "--if-status", "blocked",
+            "--assignee", original.assignee || "", "--status", "closed"], owner);
+        throw error;
+      }
+    },
     async note(id, { kind, text, source, observedAt }) {
       await issue(id);
       if (!WORK_INTERFACE.noteKinds.includes(kind) ||
@@ -955,8 +1150,9 @@ export function createWorkTracker({ cwd, actor, binary = "bd", beforeCall, env,
       await bd(["comments", "add", id, JSON.stringify(note)]);
       return note;
     },
-    async prepare(id, { mode = "delegate", name = actor } = {}) {
+    async prepare(id, { mode = "delegate", name = actor, governedScope } = {}) {
       const value = await issue(id);
+      await governed(governedScope, value, true);
       const work = workData(value);
       if (!["delegate", "direct"].includes(mode)) throw new WorkError("mode", "Unknown work mode.");
       if (value.status !== "open" || value.assignee)
@@ -980,6 +1176,7 @@ export function createWorkTracker({ cwd, actor, binary = "bd", beforeCall, env,
         if (protectedState !== prior)
           throw new WorkError("stale-input", "Work changed across preparation; reassess the current contract and historical artifacts.");
         const protectedUpstream = await prerequisites(latest, { admission: true });
+        await governed(governedScope, latest, true);
         if (!isDeepStrictEqual(protectedUpstream.receipts, upstream.receipts) ||
             JSON.stringify(await fingerprint(current.paths)) !== JSON.stringify(sources))
           throw new WorkError("stale-input", "Preparation inputs changed during reservation.");
@@ -988,7 +1185,8 @@ export function createWorkTracker({ cwd, actor, binary = "bd", beforeCall, env,
           "--assignee", actorFor(attempt), "--status", mode === "delegate" ? "hooked" : "in_progress",
           "--metadata", JSON.stringify({ qrclipWork: {
             ...current, attempt: { id: attempt, coordinator: actor, name: String(name).slice(0,100),
-              mode, sources, prerequisites: protectedUpstream.receipts, preparedAt: new Date().toISOString() },
+              mode, sources, prerequisites: protectedUpstream.receipts, preparedAt: new Date().toISOString(),
+              ...(governedScope !== undefined && { governedScope }) },
           } })], preparing);
       } catch (error) {
         if (!(error instanceof Error)) throw error;
@@ -1013,10 +1211,11 @@ export function createWorkTracker({ cwd, actor, binary = "bd", beforeCall, env,
               purpose: "Coordinator inspection of the executed case and actual evidence." },
           } : {}) } };
     },
-    async beginDispatch(id, attempt) {
+    async beginDispatch(id, attempt, admission) {
       const { value, work } = await owned(id, attempt);
       if (work.attempt.coordinator !== actor)
         throw new WorkError("ownership", "Only the preparing session can dispatch this attempt.");
+      await governed(work.attempt.governedScope, value, true);
       const upstream = await prerequisites(value, { admission: true });
       if (!isDeepStrictEqual(upstream.receipts, work.attempt.prerequisites))
         throw new WorkError("stale-input", "Prerequisite acceptance changed after preparation; reassess this attempt.");
@@ -1031,13 +1230,15 @@ export function createWorkTracker({ cwd, actor, binary = "bd", beforeCall, env,
         if (latest.assignee !== dispatching || latest.status !== "blocked" ||
             JSON.stringify(workData(latest)) !== JSON.stringify(work) || latest.metadata?.qrclipDispatch)
           throw new WorkError("ownership", "The dispatch transition is no longer owned.");
+        await governed(work.attempt.governedScope, latest, true);
         const protectedUpstream = await prerequisites(latest, { admission: true });
         await verifyArtifactArchives(workData(latest));
         if (!isDeepStrictEqual(protectedUpstream.receipts, work.attempt.prerequisites) ||
             !isDeepStrictEqual(await fingerprint(work.paths), work.attempt.sources))
           throw new WorkError("stale-input", "Dispatch inputs changed during reservation.");
         await update(id, ["--if-assignee", dispatching, "--if-status", "blocked",
-          "--assignee", actorFor(attempt), "--status", "in_progress"], dispatching);
+          "--assignee", actorFor(attempt), "--status", "in_progress",
+          ...(admission ? ["--metadata", JSON.stringify({ qrclipAdmission: admission })] : [])], dispatching);
       } catch (error) {
         if (!(error instanceof Error)) throw error;
         try {
@@ -1056,7 +1257,11 @@ export function createWorkTracker({ cwd, actor, binary = "bd", beforeCall, env,
       const receipt = { attemptId: attempt, taskId: result.taskId || null, childSession: result.childSession || null,
         error: result.error || null, toolCallId: result.toolCallId || null,
         nativeStatus: result.nativeStatus || null, resultSha256: result.resultSha256 || null,
-        outcome: result.outcome || "returned", recordedAt: new Date().toISOString() };
+        outcome: result.outcome || "returned", recordedAt: new Date().toISOString(),
+        ...(result.admission && { admission: result.admission }),
+        ...(result.workerIdentity && { workerIdentity: result.workerIdentity }) };
+      if (result.admission && !isDeepStrictEqual(value.metadata?.qrclipAdmission, result.admission))
+        throw new WorkError("ownership", "The native admission identity changed before receipt publication.");
       if (value.metadata?.qrclipDispatch) throw new WorkError("state", "A dispatch receipt already exists.");
       if (value.status !== "in_progress") throw new WorkError("state", "Only active work can receive a dispatch receipt.");
       // Receipt publication has its own unique owner so two late native results
@@ -1066,7 +1271,8 @@ export function createWorkTracker({ cwd, actor, binary = "bd", beforeCall, env,
         "--assignee", publishing, "--status", "blocked"], actorFor(attempt));
       try {
         const latest = await issue(id);
-        if (latest.assignee !== publishing || workData(latest).attempt?.id !== attempt)
+        if (latest.assignee !== publishing || workData(latest).attempt?.id !== attempt ||
+            (result.admission && !isDeepStrictEqual(latest.metadata?.qrclipAdmission, result.admission)))
           throw new WorkError("ownership", "The receipt publication is no longer owned.");
         if (latest.metadata?.qrclipDispatch)
           throw new WorkError("state", "A dispatch receipt already exists.");
@@ -1091,13 +1297,29 @@ export function createWorkTracker({ cwd, actor, binary = "bd", beforeCall, env,
     },
     async check(id, attempt, { command, args = [], budgetMs = 60000, kind = "measurement",
       expectedExitCodes = [0], cleanup, firstCase, outputDirectories = [], wslFixtureException,
-      trustedFixture, retainedEvidence, env: checkEnvironment }) {
+      trustedFixture, retainedEvidence, processEvidence, env: checkEnvironment, governedScope }) {
       const started = performance.now();
       const { value, work } = await owned(id, attempt);
+      if (governedScope === undefined) governedScope = work.attempt.governedScope;
+      await governed(governedScope, value, true);
       if (value.status !== "in_progress") throw new WorkError("state", "Only active work can be checked.");
       if (work.refresh || work.accepted)
         throw new WorkError("state", "An accepted or interrupted generation cannot execute another check.");
       const onWsl = process.platform === "linux" && /microsoft|wsl/i.test(`${release()} ${version()}`);
+      const dedicatedDispatch = value.metadata?.qrclipDispatch?.outcome === "dedicated-process-exited"
+        ? value.metadata.qrclipDispatch : undefined;
+      if (dedicatedDispatch) {
+        if (kind !== "functional" || dedicatedDispatch.attemptId !== attempt || dedicatedDispatch.error ||
+            !processEvidence || processEvidence.writerAttempt !== attempt ||
+            !processEvidence.files || typeof processEvidence.files !== "object" ||
+            Array.isArray(processEvidence.files) || Object.keys(processEvidence.files).length < 1 ||
+            Object.keys(processEvidence.files).length > 32 ||
+            Object.entries(processEvidence.files).some(([file, digest]) =>
+              relative(file) !== file || !/^[a-f0-9]{64}$/.test(digest)) ||
+            !isDeepStrictEqual(await fingerprint(Object.keys(processEvidence.files)), processEvidence.files))
+          throw new WorkError("dedicated-process", "A functional dedicated check requires this attempt's unchanged bounded process evidence hashes.");
+      } else if (processEvidence !== undefined)
+        throw new WorkError("dedicated-process", "Process evidence requires an original dedicated dispatch receipt.");
       const evidence = retainedEvidence === undefined ? undefined : parseRetainedEvidence(retainedEvidence);
       let trustedAction;
       if (trustedFixture !== undefined) {
@@ -1204,7 +1426,8 @@ export function createWorkTracker({ cwd, actor, binary = "bd", beforeCall, env,
       } else if (firstCase !== undefined) {
         throw new WorkError("fixture-evidence", "Declare first-case work before attaching platform evidence.");
       }
-      // Every blocking prerequisite protects at least its accepted receipt.
+      // Ordinary blocking prerequisites protect at least an accepted receipt.
+      // Gate-only checks keep this conservative protection requirement too.
       // Check before reserving an owner, creating receipts or launching either
       // command. WSL interop executes outside the Linux mount namespace, and
       // hiding one socket does not close other host IPC/service write routes.
@@ -1396,7 +1619,8 @@ export function createWorkTracker({ cwd, actor, binary = "bd", beforeCall, env,
             }
           }
         }
-        proofPaths = [...new Set([...upstream.paths, ...work.paths])].sort();
+        proofPaths = [...new Set([...upstream.paths, ...work.paths,
+          ...Object.keys(processEvidence?.files || {})])].sort();
         sources = await fingerprint(proofPaths);
         if (trustedAction) {
           for (const [file, digest] of Object.entries(sources))
@@ -1739,8 +1963,8 @@ export function createWorkTracker({ cwd, actor, binary = "bd", beforeCall, env,
       const recordedSources = Object.fromEntries(Object.entries({
         ...sources, ...(platformProof?.sources || {}), ...retainedSources,
       }).sort(([a], [b]) => a.localeCompare(b)));
-      const proof = { paths: recordedPaths, sources: recordedSources, prerequisites: upstream.receipts,
-        kind, budgetMs, ...isolation,
+      const proof = { attemptId: attempt, checkedBy: actor, paths: recordedPaths, sources: recordedSources, prerequisites: upstream.receipts,
+        kind, budgetMs, ...isolation, ...(dedicatedDispatch && { dedicatedDispatch, processEvidence }),
         ...(trustedAction ? { filesystemIsolation: false, detectionOnly: true,
           trustedFixture: trustedActionReceipt } : {}),
         ...(evidence && { retainedEvidence: evidence }),
@@ -1753,21 +1977,29 @@ export function createWorkTracker({ cwd, actor, binary = "bd", beforeCall, env,
         passed: passed && terminal.ok && performance.now() - started < budgetMs,
         checkedAt: new Date().toISOString() };
       const latest = await checkedOwner();
+      await governed(governedScope, latest.value, true);
+      if (dedicatedDispatch && !isDeepStrictEqual(latest.value.metadata?.qrclipDispatch, dedicatedDispatch))
+        proof.passed = false;
       if (performance.now() - started >= budgetMs) proof.passed = false;
-      await update(id, ["--if-assignee", checking, "--if-status", "blocked",
-        "--metadata", JSON.stringify({ qrclipWork: { ...latest.work, checked: proof } })], checking);
+      const publishProof = () => {
+        proof.reviewReady = proof.passed ? { attemptId: attempt, ready: true } : null;
+        return update(id, ["--if-assignee", checking, "--if-status", "blocked",
+          "--metadata", JSON.stringify({ qrclipWork: { ...latest.work, checked: proof } })], checking);
+      };
+      await publishProof();
       if (proof.passed && performance.now() - started >= budgetMs) {
         proof.passed = false;
-        await update(id, ["--if-assignee", checking, "--if-status", "blocked",
-          "--metadata", JSON.stringify({ qrclipWork: { ...latest.work, checked: proof } })], checking);
+        await publishProof();
       }
       await update(id, ["--if-assignee", checking, "--if-status", "blocked",
         "--assignee", actorFor(attempt), "--status", "in_progress"], checking);
       return proof;
       } catch (error) { await releaseFailedCheck(error); }
     },
-    async accept(id, attempt, { review } = {}) {
+    async accept(id, attempt, { review, governedScope } = {}) {
       const { value, work } = await owned(id, attempt);
+      if (governedScope === undefined) governedScope = work.attempt.governedScope;
+      await governed(governedScope, value, true);
       if (work.attempt.coordinator !== actor)
         throw new WorkError("ownership", "Only the coordinating session can accept this work.");
       if (value.status !== "in_progress")
@@ -1788,10 +2020,14 @@ export function createWorkTracker({ cwd, actor, binary = "bd", beforeCall, env,
         const upstream = await prerequisites(latest);
         if (!current.checked?.passed || !(await fresh(current.checked)))
           throw new WorkError("unverified", "A passing check with unchanged inputs and receipt is required.");
+        if ((current.checked.dedicatedDispatch || latest.metadata?.qrclipDispatch?.outcome === "dedicated-process-exited") &&
+            !isDeepStrictEqual(current.checked.dedicatedDispatch, latest.metadata?.qrclipDispatch))
+          throw new WorkError("unverified", "The original dedicated process receipt changed after checking.");
         if (current.fixture?.stage === "first-case" && !current.checked.firstCase)
           throw new WorkError("unverified", "First-case work requires executed platform evidence, not a build-only proof.");
         if (!isDeepStrictEqual(upstream.receipts, current.checked.prerequisites))
           throw new WorkError("unverified", "Prerequisites changed after the check.");
+        if (governedScope !== undefined) await governed(governedScope, await issue(id), true);
         await update(id, ["--if-assignee", accepting, "--if-status", "blocked",
           "--assignee", actorFor(attempt), "--status", "closed",
           "--metadata", JSON.stringify({ qrclipWork: { ...current, accepted: {
@@ -1817,3 +2053,4 @@ export function createWorkTracker({ cwd, actor, binary = "bd", beforeCall, env,
     },
   };
 }
+import { assertGovernedScope } from "./governed-scope.mjs";

@@ -7,12 +7,12 @@ import { assertWorkBinding, evaluateWorkPolicy, requireWorkCapability } from "./
 
 const defaultPolicy = path.join(os.homedir(), ".config", "beady-eye", "work-policy.json");
 const commands = new Set(["create", "show", "packet", "limits", "edit", "note",
-  "prepare", "check", "accept", "recover"]);
+  "prepare", "check", "accept", "recover", "revalidate", "seal-preflight"]);
 
 try {
   const [operation, json, ...rest] = process.argv.slice(2);
   if (!operation || operation === "--help") {
-    console.log("Usage: bdi-beads-work policy | <create|show|packet|limits|edit|note|prepare|check|accept|recover> '{}'");
+    console.log("Usage: bdi-beads-work policy | <create|show|packet|limits|edit|note|prepare|check|accept|recover|revalidate|seal-preflight> '{}'");
   } else {
     const policyPath = process.env.BDI_WORK_POLICY ?? defaultPolicy;
     if (!path.isAbsolute(policyPath))
@@ -37,7 +37,7 @@ try {
       const tracker = createWorkTracker({
         cwd: decision.project,
         actor: process.env.QRCLIP_AGENT_SESSION ?? process.env.PI_SESSION_ID,
-        env: decision.binding.env,
+        env: decision.binding.env, readBinding: decision.binding,
         allowWslEvidenceChecks: decision.allowWslEvidenceChecks === true,
         ...(decision.trustedFixtures && { trustedFixtures: decision.trustedFixtures }),
         beforeCall: () => assertWorkBinding(decision.binding),

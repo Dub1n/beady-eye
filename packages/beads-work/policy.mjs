@@ -14,9 +14,10 @@ const levels = new Map(["disabled", "observation", "management", "delegation"]
 const scopes = new Set(["all-local", "selected-directories", "explicit-projects"]);
 const requiredLevels = new Map([
   ["show", "observation"], ["packet", "observation"], ["limits", "observation"],
-  ["observe", "observation"],
+  ["observe", "observation"], ["seal-preflight", "observation"],
   ["create", "management"], ["edit", "management"], ["note", "management"],
   ["check", "management"], ["accept", "management"], ["recover", "management"],
+  ["revalidate", "management"],
   ["begin", "delegation"], ["receipt", "delegation"],
 ]);
 const issuedBindings = new WeakSet();
