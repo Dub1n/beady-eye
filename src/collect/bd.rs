@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use anyhow::Context;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use chrono::{DateTime, Utc};
 use serde::Deserializer;
@@ -420,7 +420,198 @@ impl<'r> Cli<'r> {
     }
 }
 
+#[derive(Debug, serde::Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub(crate) enum ReceiptReadRefusal {
+    ProjectNotEnabled,
+    ConfiguredRoute,
+    CheckoutIdentity,
+    StoreIdentity,
+    StoreRouteFiles,
+    ReaderEnvironment,
+    ContextCommand,
+    ContextJson,
+    ContextRoute,
+    DataIdentity,
+    Manifest,
+    ShowCommand,
+    ShowJson,
+    RowCount,
+    StoreChanged,
+    DataChanged,
+    ContextChanged,
+    WorkMetadata,
+    DispatchMetadata,
+    RowId,
+    WorkAttempt,
+    DispatchAttempt,
+}
+
+/// `bd show --json` expands dependencies into issue rows, unlike `bd list`.
+/// The receipt lookup only needs the top-level identity, revision and metadata.
+#[derive(Deserialize)]
+struct ReceiptShowRow {
+    id: String,
+    updated_at: DateTime<Utc>,
+    #[serde(default, deserialize_with = "text_of_each_value")]
+    metadata: BTreeMap<String, String>,
+}
+
+/// The binding fields from an exact, validated lookup, not a tracker snapshot.
+pub(crate) struct ReceiptBinding {
+    pub(crate) updated_at: DateTime<Utc>,
+    pub(crate) attempt: Value,
+    pub(crate) dispatch: Value,
+}
+
+#[derive(Debug, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ReceiptReadStages {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    route_ms: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    show_ms: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    revalidation_ms: Option<f64>,
+}
+
 impl Cli<'_> {
+    /// Point lookup for a receipt notification. A checkout name alone does
+    /// not identify an embedded database; reject other routes rather than
+    /// letting the notification select a database or start a server.
+    pub(crate) fn receipt_binding(
+        &self,
+        project: &Project,
+        root: &Path,
+        id: &str,
+        attempt: &str,
+        mut stages: Option<&mut ReceiptReadStages>,
+    ) -> Result<ReceiptBinding, ReceiptReadRefusal> {
+        use std::os::unix::fs::MetadataExt;
+        use ReceiptReadRefusal::*;
+        let route_started = stages.as_ref().map(|_| std::time::Instant::now());
+        if project.database.is_some() || project.server.is_some() {
+            return Err(ConfiguredRoute);
+        }
+        if project.path.canonicalize().map_err(|_| CheckoutIdentity)? != root {
+            return Err(CheckoutIdentity);
+        }
+        let store = root.join(".beads");
+        let identity = |path: &Path| {
+            let st = path.symlink_metadata().ok()?;
+            (st.is_dir() && path.canonicalize().ok()? == path).then_some((st.dev(), st.ino()))
+        };
+        let original = identity(&store).ok_or(StoreIdentity)?;
+        for name in ["redirect", ".env", "routes.jsonl"] {
+            if !store
+                .join(name)
+                .symlink_metadata()
+                .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+            {
+                return Err(StoreRouteFiles);
+            }
+        }
+        let reader = self.reader(project).map_err(|_| ReaderEnvironment)?;
+        let context = || -> Result<Value, ReceiptReadRefusal> {
+            let output = reader
+                .asked(&["--sandbox", "context", "--json"])
+                .map_err(|_| ContextCommand)?;
+            serde_json::from_str(&output).map_err(|_| ContextJson)
+        };
+        let route = context()?;
+        let database = route["database"].as_str().ok_or(ContextRoute)?;
+        if database.is_empty()
+            || !database
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+            || route["schema_version"] != 1
+            || route["bd_version"] != "1.3.4"
+            || route["repo_root"]
+                .as_str()
+                .zip(root.to_str())
+                .is_none_or(|(a, b)| a != b)
+            || route["beads_dir"]
+                .as_str()
+                .zip(store.to_str())
+                .is_none_or(|(a, b)| a != b)
+            || route["is_redirected"] != false
+            || route["backend"] != "dolt"
+            || route["dolt_mode"] != "embedded"
+            || [
+                "error",
+                "server_host",
+                "server_port",
+                "proxied_dir",
+                "data_dir",
+            ]
+            .iter()
+            .any(|key| route.get(key).is_some())
+        {
+            return Err(ContextRoute);
+        }
+        let noms = store.join("embeddeddolt").join(database).join(".dolt/noms");
+        let data = identity(&noms).ok_or(DataIdentity)?;
+        let manifest = noms
+            .join("manifest")
+            .symlink_metadata()
+            .map_err(|_| Manifest)?;
+        if !manifest.is_file() || manifest.nlink() != 1 {
+            return Err(Manifest);
+        }
+        if let (Some(stages), Some(started)) = (stages.as_deref_mut(), route_started) {
+            stages.route_ms = Some(started.elapsed().as_secs_f64() * 1000.0);
+        }
+        let show_started = stages.as_ref().map(|_| std::time::Instant::now());
+        let listed = reader.asked(&["--sandbox", "show", id, "--json"]);
+        if let (Some(stages), Some(started)) = (stages.as_deref_mut(), show_started) {
+            stages.show_ms = Some(started.elapsed().as_secs_f64() * 1000.0);
+        }
+        let listed = listed.map_err(|_| ShowCommand)?;
+        let mut rows = serde_json::from_str::<Option<Vec<Fields>>>(&listed)
+            .map_err(|_| ShowJson)?
+            .unwrap_or_default();
+        if rows.len() != 1 {
+            return Err(RowCount);
+        }
+        let revalidation_started = stages.as_ref().map(|_| std::time::Instant::now());
+        if identity(&store) != Some(original) {
+            return Err(StoreChanged);
+        }
+        if identity(&noms) != Some(data) {
+            return Err(DataChanged);
+        }
+        let revalidated = context();
+        if let (Some(stages), Some(started)) = (stages, revalidation_started) {
+            stages.revalidation_ms = Some(started.elapsed().as_secs_f64() * 1000.0);
+        }
+        if revalidated.map_err(|_| ContextChanged)? != route {
+            return Err(ContextChanged);
+        }
+        let row = ReceiptShowRow::deserialize(Value::Object(rows.pop().ok_or(RowCount)?))
+            .map_err(|_| ShowJson)?;
+        let mut work: serde_json::Map<String, Value> =
+            serde_json::from_str(row.metadata.get("qrclipWork").ok_or(WorkMetadata)?)
+                .map_err(|_| WorkMetadata)?;
+        let dispatch: serde_json::Map<String, Value> =
+            serde_json::from_str(row.metadata.get("qrclipDispatch").ok_or(DispatchMetadata)?)
+                .map_err(|_| DispatchMetadata)?;
+        if row.id != id {
+            return Err(RowId);
+        }
+        let owner = work.remove("attempt").ok_or(WorkAttempt)?;
+        if owner["id"] != attempt {
+            return Err(WorkAttempt);
+        }
+        if dispatch.get("attemptId").and_then(Value::as_str) != Some(attempt) {
+            return Err(DispatchAttempt);
+        }
+        Ok(ReceiptBinding {
+            updated_at: row.updated_at,
+            attempt: owner,
+            dispatch: Value::Object(dispatch),
+        })
+    }
+
     /// `project`'s tracker, opened in the environment its config asks for.
     fn reader(&self, project: &Project) -> Result<Reader<'_>, OpenFailure> {
         let env = environment::tracker_env(

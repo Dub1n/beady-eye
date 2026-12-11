@@ -28,6 +28,7 @@ pub fn connect_activity(
     }
     for (key, activity) in activities {
         if !eligible.contains(key)
+            || activity.outdated
             || activity.attempt_id.as_deref().is_none_or(str::is_empty)
             || activity.state == ActivityState::Conflict
         {

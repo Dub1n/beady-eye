@@ -241,6 +241,8 @@ pub enum Notice {
     /// show an agent. A provider nobody installed is not this: nothing was
     /// lost, so there is nothing to say.
     AgentsUnknown,
+    /// Previously confirmed attribution is shown for display only.
+    OutdatedAttribution,
     /// The provider answered and named this session among the ones it runs,
     /// and the session would not answer for its panes. Every other session's
     /// seats are drawn; this one's are unknown, and a bead one of them is
@@ -540,9 +542,8 @@ mod tests {
     pub(super) fn every_notice() -> impl Iterator<Item = Notice> {
         std::iter::successors(Some(Notice::AgentsUnknown), |fact| match fact {
             Notice::AgentsUnknown => Some(Notice::OffFocusActivity(1, true)),
-            Notice::OffFocusActivity(_, _) => {
-                Some(Notice::SessionUnanswered("a session".to_string()))
-            }
+            Notice::OffFocusActivity(_, _) => Some(Notice::OutdatedAttribution),
+            Notice::OutdatedAttribution => Some(Notice::SessionUnanswered("a session".to_string())),
             Notice::SessionUnanswered(_) => Some(Notice::NoInboundChannel),
             Notice::NoInboundChannel => Some(Notice::AnotherBdiHadTheInboundChannel),
             Notice::AnotherBdiHadTheInboundChannel => Some(Notice::ConfigWouldNotReload),

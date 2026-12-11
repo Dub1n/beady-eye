@@ -18,6 +18,7 @@ use std::time::{Duration, Instant};
 use chrono::{DateTime, Utc};
 use serde::Serialize;
 
+use crate::collect::bd::{ReceiptBinding, ReceiptReadRefusal, ReceiptReadStages};
 use crate::collect::changes::{self, Heard, Reported};
 use crate::config::Reach;
 use crate::model::snapshot::TrackerFailure;
@@ -154,10 +155,139 @@ impl Standing {
     }
 }
 
+type ReceiptKey = (String, String, String, String);
+
+#[derive(Debug)]
+pub(crate) struct ReceiptRequest {
+    pub(crate) key: ReceiptKey,
+    queued: Option<(Instant, SyncSender<ReceiptTrace>)>,
+}
+
+impl ReceiptRequest {
+    pub(crate) fn dequeued(&self) -> Option<ReceiptDequeue> {
+        let (queued_at, _) = self.queued.as_ref()?;
+        let instant = Instant::now();
+        Some(ReceiptDequeue {
+            instant,
+            at: Utc::now(),
+            elapsed_ms: (instant - *queued_at).as_secs_f64() * 1000.0,
+        })
+    }
+
+    pub(crate) fn lookup_completed(
+        &self,
+        dequeue: Option<ReceiptDequeue>,
+        result: &Result<ReceiptBinding, ReceiptReadRefusal>,
+        stages: Option<ReceiptReadStages>,
+    ) -> Option<Instant> {
+        let (_, trace) = self.queued.as_ref()?;
+        let dequeue = dequeue?;
+        let completed = Instant::now();
+        let elapsed = Some(completed - dequeue.instant);
+        let record = match result {
+            Ok(_) => ReceiptTrace::new(&self.key, "exact-read", elapsed, stages),
+            Err(reason) => ReceiptTrace::new(&self.key, reason, elapsed, stages),
+        };
+        if let Some(mut record) = record {
+            record.dequeue = Some(dequeue);
+            let _ = trace.try_send(record);
+        }
+        Some(completed)
+    }
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ReceiptDequeue {
+    #[serde(skip)]
+    instant: Instant,
+    at: DateTime<Utc>,
+    elapsed_ms: f64,
+}
+
+#[derive(Debug, Serialize)]
+struct ReceiptTrace {
+    side: &'static str,
+    project: String,
+    id: String,
+    attempt: String,
+    reason: serde_json::Value,
+    at: DateTime<Utc>,
+    #[serde(rename = "elapsedMs", skip_serializing_if = "Option::is_none")]
+    elapsed_ms: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    stages: Option<ReceiptReadStages>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    dequeue: Option<ReceiptDequeue>,
+}
+
+impl ReceiptTrace {
+    fn send(
+        send: &SyncSender<Self>,
+        key: &ReceiptKey,
+        reason: impl Serialize,
+        elapsed: Option<Duration>,
+        stages: Option<ReceiptReadStages>,
+    ) {
+        if let Some(trace) = Self::new(key, reason, elapsed, stages) {
+            let _ = send.try_send(trace);
+        }
+    }
+
+    fn new(
+        (project, _, id, attempt): &ReceiptKey,
+        reason: impl Serialize,
+        elapsed: Option<Duration>,
+        stages: Option<ReceiptReadStages>,
+    ) -> Option<Self> {
+        let attempt_ok = attempt.len() == 36
+            && attempt.bytes().enumerate().all(|(i, b)| match i {
+                8 | 13 | 18 | 23 => b == b'-',
+                _ => b.is_ascii_hexdigit(),
+            });
+        if project.len() > 96
+            || !project
+                .as_bytes()
+                .first()
+                .is_some_and(u8::is_ascii_alphanumeric)
+            || !project
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+            || ["watch", "watch-all", "covered"].contains(&project.as_str())
+            || !receipt_id(id)
+            || id.len() > 128
+            || !attempt_ok
+        {
+            return None;
+        }
+        Some(Self {
+            side: "watcher",
+            project: project.clone(),
+            id: id.clone(),
+            attempt: attempt.clone(),
+            reason: serde_json::to_value(reason).ok()?,
+            at: Utc::now(),
+            elapsed_ms: elapsed.map(|d| d.as_secs_f64() * 1000.0),
+            stages,
+            dequeue: None,
+        })
+    }
+}
+
+fn receipt_id(id: &str) -> bool {
+    id.as_bytes().first().is_some_and(u8::is_ascii_alphanumeric)
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b".-".contains(&b))
+}
+
 /// Every project's beads as last read, how current each is, and who is
 /// watching them.
 #[derive(Debug, Default)]
 pub struct Hold {
+    receipt_reads: Option<SyncSender<ReceiptRequest>>,
+    pending_receipts: BTreeSet<ReceiptKey>,
+    receipt_trace: Option<SyncSender<ReceiptTrace>>,
     projects: BTreeMap<String, Standing>,
     consumers: BTreeMap<u64, Consumer>,
     next_consumer: u64,
@@ -190,6 +320,122 @@ impl Consumer {
 }
 
 impl Hold {
+    pub(crate) fn receipt_reads(&mut self, sender: SyncSender<ReceiptRequest>) {
+        self.receipt_reads = Some(sender);
+    }
+
+    pub(crate) fn trace_receipts(&mut self) {
+        let (send, receive) = mpsc::sync_channel::<ReceiptTrace>(16);
+        self.receipt_trace = Some(send);
+        thread::spawn(move || {
+            for trace in receive.into_iter().take(256) {
+                if let Ok(line) = serde_json::to_string(&trace) {
+                    if writeln!(std::io::stderr().lock(), "{line}").is_err() {
+                        break;
+                    }
+                }
+            }
+        });
+    }
+
+    fn trace(&self, key: &ReceiptKey, reason: impl Serialize, start: Option<Instant>) {
+        if let Some(send) = &self.receipt_trace {
+            ReceiptTrace::send(send, key, reason, start.map(|t| t.elapsed()), None);
+        }
+    }
+
+    fn lookup(&mut self, message: &str) {
+        let Ok(key) = serde_json::from_str::<ReceiptKey>(message) else {
+            return;
+        };
+        let (project, _, id, attempt) = &key;
+        if !receipt_id(id)
+            || attempt.is_empty()
+            || !attempt.bytes().all(|c| c.is_ascii_hexdigit() || c == b'-')
+        {
+            return;
+        }
+        let intake = self.receipt_trace.as_ref().map(|_| Instant::now());
+        self.trace(&key, "intake", None);
+        if !self.projects.contains_key(project) {
+            self.trace(&key, "unknown-project", intake);
+            return;
+        }
+        if self.pending_receipts.contains(&key) {
+            self.trace(&key, "already-pending", intake);
+            return;
+        }
+        match &self.receipt_reads {
+            None => self.trace(&key, "lookup-disabled", intake),
+            Some(sender) => {
+                // The worker may receive the request immediately. Stamp the
+                // offer before handing it over, but emit it only on success.
+                let queued = self.receipt_trace.as_ref().and_then(|_| {
+                    ReceiptTrace::new(&key, "lookup-queued", intake.map(|t| t.elapsed()), None)
+                });
+                let request = ReceiptRequest {
+                    key: key.clone(),
+                    queued: self
+                        .receipt_trace
+                        .as_ref()
+                        .map(|trace| (Instant::now(), trace.clone())),
+                };
+                match sender.try_send(request) {
+                    Ok(()) => {
+                        if let (Some(trace), Some(queued)) = (&self.receipt_trace, queued) {
+                            let _ = trace.try_send(queued);
+                        }
+                        self.pending_receipts.insert(key);
+                    }
+                    Err(mpsc::TrySendError::Full(_)) => {
+                        self.trace(&key, "lookup-queue-full", intake)
+                    }
+                    Err(mpsc::TrySendError::Disconnected(_)) => {
+                        self.trace(&key, "lookup-queue-closed", intake)
+                    }
+                }
+            }
+        }
+    }
+
+    pub(crate) fn receipt_read(
+        &mut self,
+        key: &ReceiptKey,
+        binding: Result<ReceiptBinding, ReceiptReadRefusal>,
+        completed: Option<Instant>,
+    ) {
+        self.pending_receipts.remove(key);
+        let (project, root, id, attempt) = key;
+        let Ok(binding) = binding else { return };
+        let owner = &binding.attempt;
+        let owner = serde_json::json!({"id":attempt,"coordinator":owner["coordinator"],"name":owner["name"],"mode":owner["mode"]});
+        let message = serde_json::json!({"line":"receipt-binding","project":project,"root":root,"id":id,"attempt":owner,"updated_at":binding.updated_at,"receipt":binding.dispatch}).to_string();
+        let mut enqueued = false;
+        let behind: Vec<_> = self
+            .consumers
+            .iter()
+            .filter_map(|(n, c)| {
+                if !c.interests.get(project).is_some_and(|w| w.covers(id)) {
+                    return None;
+                }
+                if c.tells(vec![message.clone()]) {
+                    enqueued = true;
+                    None
+                } else {
+                    Some(*n)
+                }
+            })
+            .collect();
+        if enqueued {
+            self.trace(key, "binding-enqueued", completed);
+        }
+        if !behind.is_empty() {
+            self.trace(key, "binding-consumer-unavailable", completed);
+        } else if !enqueued {
+            self.trace(key, "binding-no-interest", completed);
+        }
+        self.hang_up(behind);
+    }
     /// Holding nothing yet of each of `projects`, which are the projects a
     /// consumer may watch, each with how its tracker is reached and whether
     /// its config claims an events journal.
@@ -499,6 +745,10 @@ pub fn serve(
     let consumer = locked(hold).connect(telling.clone(), hanging_up);
 
     changes::each_line(connection, |message| {
+        if let Some(identity) = message.and_then(|line| line.strip_prefix("receipt-v1 ")) {
+            locked(hold).lookup(identity);
+            return true;
+        }
         let answer = match message.map(|line| (line, watching::asked(line))) {
             Some((line, Some(asked))) => asked
                 .and_then(|watch| locked(hold).watch(consumer, &watch, Utc::now()))
@@ -729,6 +979,103 @@ mod tests {
             ..
         } = connected(&mut hold, behind);
         (hold, consumer, told, theirs)
+    }
+
+    #[test]
+    fn receipt_trace_distinguishes_queue_refusal_and_binding_enqueue_without_logging_contents() {
+        let (mut hold, consumer, told, _connection) = a_consumer(8);
+        let (requests, lookup) = mpsc::sync_channel(1);
+        let (trace_send, traces) = mpsc::sync_channel(16);
+        hold.receipt_reads(requests);
+        hold.receipt_trace = Some(trace_send);
+        hold.watch(consumer, &watching_dunwich(), now())
+            .expect("project can be watched");
+        let _ = told.try_iter().count();
+        let attempt = "12345678-1234-4321-abcd-123456789abc";
+        let identity =
+            |id: &str| serde_json::json!(["dunwich", "/invented/private", id, attempt]).to_string();
+        hold.lookup(&identity("dun-1"));
+        hold.lookup(&identity("dun-2"));
+        let request = lookup.try_recv().expect("first receipt queued");
+        let refused = Err(ReceiptReadRefusal::DispatchAttempt);
+        let completed = request.lookup_completed(request.dequeued(), &refused, None);
+        hold.receipt_read(&request.key, refused, completed);
+        assert!(
+            told.try_recv().is_err(),
+            "a refused row must not reach the consumer"
+        );
+
+        hold.lookup(&identity("dun-1"));
+        let request = lookup
+            .try_recv()
+            .expect("a failed read releases the pending key");
+        let dequeue = request.dequeued();
+        let binding = ReceiptBinding {
+            updated_at: now(),
+            attempt: serde_json::json!({"id":attempt}),
+            dispatch: serde_json::json!({"attemptId":attempt,"taskId":"invented-private-payload"}),
+        };
+        let binding = Ok(binding);
+        let completed = request.lookup_completed(dequeue, &binding, None);
+        hold.receipt_read(&request.key, binding, completed);
+        assert!(
+            told.try_recv().expect("binding delivered to consumer")[0].contains("receipt-binding")
+        );
+
+        let records: Vec<_> = traces
+            .try_iter()
+            .map(|record| {
+                let mut value = serde_json::to_value(record).unwrap();
+                let object = value.as_object_mut().expect("trace object");
+                let at = object.remove("at").expect("UTC event time");
+                assert_eq!(
+                    at.as_str()
+                        .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
+                        .map(|t| t.offset().local_minus_utc()),
+                    Some(0)
+                );
+                if object["reason"] != "intake" {
+                    assert!(object
+                        .remove("elapsedMs")
+                        .and_then(|v| v.as_f64())
+                        .is_some_and(|ms| ms.is_finite() && ms >= 0.0));
+                }
+                if matches!(
+                    object["reason"].as_str(),
+                    Some("dispatch-attempt" | "exact-read")
+                ) {
+                    let dequeue = object.remove("dequeue").expect("dequeue timing");
+                    assert!(
+                        DateTime::parse_from_rfc3339(dequeue["at"].as_str().unwrap())
+                            .is_ok_and(|t| t.offset().local_minus_utc() == 0)
+                    );
+                    assert!(dequeue["elapsedMs"]
+                        .as_f64()
+                        .is_some_and(|ms| ms.is_finite() && ms >= 0.0));
+                    assert_eq!(dequeue.as_object().unwrap().len(), 2);
+                }
+                value
+            })
+            .collect();
+        let line = |id: &str, reason: &str| {
+            serde_json::json!({
+                "side":"watcher", "project":"dunwich", "id":id, "attempt":attempt, "reason":reason
+            })
+        };
+        assert_eq!(
+            records,
+            [
+                line("dun-1", "intake"),
+                line("dun-1", "lookup-queued"),
+                line("dun-2", "intake"),
+                line("dun-2", "lookup-queue-full"),
+                line("dun-1", "dispatch-attempt"),
+                line("dun-1", "intake"),
+                line("dun-1", "lookup-queued"),
+                line("dun-1", "exact-read"),
+                line("dun-1", "binding-enqueued"),
+            ]
+        );
     }
 
     /// One connection to `hold`, and the ends of it the test holds.

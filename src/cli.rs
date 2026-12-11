@@ -34,6 +34,7 @@ use crate::view::forest::ready_list;
 use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
 use signal_hook::iterator::Signals;
 
+mod coord;
 mod gates;
 
 /// Where the config lives when nothing says otherwise.
@@ -178,9 +179,11 @@ struct Cli {
     socket: Option<PathBuf>,
 }
 
-/// A command `bdi` passes to bd rather than draws.
+/// An explicit command separate from the viewer.
 #[derive(Subcommand)]
 enum Passing {
+    /// Explicitly plan and run bounded coordinator inspections.
+    Coord(coord::Coordinator),
     /// Run `bd human respond`, `bd defer` or `bd comments add` against a
     /// configured project's tracker, entered and credentialled as bdi reads
     /// it. No other bd command is passed, and no flag but the response or the
@@ -210,6 +213,9 @@ enum Passing {
         /// ~/.config/beady-eye/config.toml.
         #[arg(long)]
         config: Option<String>,
+        /// Emit bounded metadata-only receipt handoff diagnostics to stderr.
+        #[arg(long)]
+        trace_receipts: bool,
     },
     /// Settle every configured project's gh:pr, gh:issue, gh:release, gh:run
     /// and timer gates, looking again every [gates] poll_seconds: close a gate
@@ -355,12 +361,17 @@ pub fn run() -> anyhow::Result<ExitCode> {
 
     let home = std::env::var_os("HOME").map(PathBuf::from);
     match &cli.passing {
+        Some(Passing::Coord(coordinator)) => return coordinator.run(),
         Some(Passing::Bd { project, asked }) => {
             return passed_to_bd(&expand_tilde(DEFAULT_CONFIG, home), project, asked);
         }
-        Some(Passing::Watch { socket, config }) => {
+        Some(Passing::Watch {
+            socket,
+            config,
+            trace_receipts,
+        }) => {
             let config = expand_tilde(config.as_deref().unwrap_or(DEFAULT_CONFIG), home);
-            return watch(socket.clone(), &config);
+            return watch(socket.clone(), &config, *trace_receipts);
         }
         Some(Passing::Gates {
             config,
@@ -525,6 +536,7 @@ pub fn run() -> anyhow::Result<ExitCode> {
             watching_at,
             watcher_at,
             from_the_watcher,
+            receipt_wakes: trackers.receipt_wakes(),
             passing_on: Box::new(move |heard| passing_on.passes_on(heard.clone())),
         },
         Box::new(move |asked| match asked {
@@ -679,7 +691,7 @@ fn arming(polling: Polling) -> Arming {
 /// one, and producers' reports taken on the watcher's own socket.
 ///
 /// The config is read once. Replacing what the watcher reads is a restart.
-fn watch(socket: Option<PathBuf>, config: &Path) -> anyhow::Result<ExitCode> {
+fn watch(socket: Option<PathBuf>, config: &Path, trace_receipts: bool) -> anyhow::Result<ExitCode> {
     allocate_from_one_arena();
     let cwd = std::env::current_dir().context("finding the current directory")?;
     let cfg = read_config(
@@ -702,14 +714,57 @@ fn watch(socket: Option<PathBuf>, config: &Path) -> anyhow::Result<ExitCode> {
         .map(|project| project.project().to_string())
         .collect();
     let reported = changes::Reported::watching(projects.clone());
-    let held = Arc::new(Mutex::new(Hold::reading(cfg.read().map(|project| {
+    let mut held = Hold::reading(cfg.read().map(|project| {
         (
             project.name.clone(),
             project.reach(),
             project.events_journal,
         )
-    }))));
+    }));
+    if trace_receipts {
+        held.trace_receipts();
+    }
+    let held = Arc::new(Mutex::new(held));
     let (heard_by, heard) = mpsc::channel();
+    let enabled: Vec<_> = cfg
+        .read()
+        .filter(|p| cfg.omo.contains_key(&p.name))
+        .cloned()
+        .collect();
+    if !enabled.is_empty() {
+        let (send, requests) = mpsc::sync_channel(16);
+        held.lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .receipt_reads(send);
+        let held = Arc::clone(&held);
+        std::thread::spawn(move || {
+            for request in requests {
+                let (project, checkout, id, attempt) = &request.key;
+                let dequeue = request.dequeued();
+                let runner = run::ReceiptRunner(std::time::Instant::now() + Duration::from_secs(2));
+                let mut stages = dequeue.as_ref().map(|_| bd::ReceiptReadStages::default());
+                let binding = enabled
+                    .iter()
+                    .find(|p| &p.name == project)
+                    .ok_or(bd::ReceiptReadRefusal::ProjectNotEnabled)
+                    .and_then(|p| {
+                        bd::Cli::new(&runner).receipt_binding(
+                            p,
+                            Path::new(checkout),
+                            id,
+                            attempt,
+                            stages.as_mut(),
+                        )
+                    });
+                let completed = request.lookup_completed(dequeue, &binding, stages);
+                held.lock().unwrap_or_else(|e| e.into_inner()).receipt_read(
+                    &request.key,
+                    binding,
+                    completed,
+                );
+            }
+        });
+    }
     for project in cfg.read() {
         if let Some(serving) = project.serve {
             let (project, report) = (project.name.clone(), heard_by.clone());

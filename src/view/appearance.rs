@@ -120,6 +120,7 @@ mod tests {
                 observed_at: None,
                 fresh: None,
                 acceptance_ready: false,
+                outdated: false,
                 evidence: Vec::new(),
                 workers: Vec::new(),
             };
@@ -156,6 +157,7 @@ mod tests {
             observed_at: None,
             fresh: None,
             acceptance_ready: false,
+            outdated: false,
             evidence: Vec::new(),
             workers: Vec::new(),
         };
@@ -218,6 +220,7 @@ mod tests {
                 observed_at: None,
                 fresh: None,
                 acceptance_ready: false,
+                outdated: false,
                 evidence: vec![],
                 workers: vec![],
             };

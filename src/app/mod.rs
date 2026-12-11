@@ -11,6 +11,7 @@
 //! joins what they said; it names neither `view/` nor `tui/`.
 
 mod armed;
+mod audit;
 mod collection;
 mod cover;
 mod due;

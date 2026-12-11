@@ -799,6 +799,7 @@ mod tests {
             collected: trees.clone(),
             out_of_focus: BTreeSet::new(),
             off_focus_workers: Vec::new(),
+            outdated_attribution: false,
             trees,
             projects,
             views: Vec::new(),
@@ -810,6 +811,7 @@ mod tests {
             conflicts: Vec::new(),
             projects_named_without_git: Vec::new(),
             unanswered_by_the_watcher: Vec::new(),
+            tracker_journals: Default::default(),
             read_at: BTreeMap::from([("summit-works".to_string(), read_at())]),
             speaks_until: BTreeMap::new(),
         }

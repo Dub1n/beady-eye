@@ -485,7 +485,11 @@ impl Node {
     }
     pub fn assigned(&self) -> bool {
         !self.status.is_finished()
-            && (self.agent.is_some()
+            && (self
+                .assignee
+                .as_deref()
+                .is_some_and(|assignee| !assignee.is_empty())
+                || self.agent.is_some()
                 || self.activity.as_ref().is_some_and(|a| {
                     a.attempt_id.as_deref().is_some_and(|id| !id.is_empty())
                         && (a.coordinator.is_some()
@@ -779,6 +783,9 @@ pub struct Snapshot {
     /// read them itself. Empty where the watcher answered every project, and
     /// where no watcher was answering.
     pub unanswered_by_the_watcher: Vec<String>,
+    /// Product-received tracker post-images, never projected as current rows.
+    #[serde(skip)]
+    pub tracker_journals: BTreeMap<String, crate::collect::watched::Journal>,
     /// Every tree that was read, in the order it was read, shown or hidden.
     /// `trees` and `hidden_trees` are how the current filter divides this, and
     /// keeping it is what lets `refilter` change the filter without asking the
@@ -793,6 +800,9 @@ pub struct Snapshot {
     pub out_of_focus: BTreeSet<BeadKey>,
     /// Distinct qualified active delegated work outside the current focus.
     pub off_focus_workers: Vec<OffFocusWorker>,
+    /// At least one bead in the collection has display-only native attribution.
+    #[serde(skip)]
+    pub outdated_attribution: bool,
     /// When each configured project's tracker was last read.
     ///
     /// Not `generated_at`, which is when the snapshot was drawn. A refresh
@@ -883,9 +893,11 @@ impl Snapshot {
             conflicts: Vec::new(),
             projects_named_without_git,
             unanswered_by_the_watcher: Vec::new(),
+            tracker_journals: BTreeMap::new(),
             collected: Vec::new(),
             out_of_focus: BTreeSet::new(),
             off_focus_workers: Vec::new(),
+            outdated_attribution: false,
             read_at: BTreeMap::new(),
             speaks_until: BTreeMap::new(),
             projects,

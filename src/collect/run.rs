@@ -606,6 +606,36 @@ where
 
 pub struct RealRunner;
 
+/// The configured command route, with a single deadline across all commands
+/// needed for one optional receipt lookup (including environment capture).
+pub(crate) struct ReceiptRunner(pub std::time::Instant);
+
+impl Runner for ReceiptRunner {
+    fn run(
+        &self,
+        program: &str,
+        args: &[&str],
+        cwd: Option<&Path>,
+        env: &Env,
+    ) -> Result<String, RunFailure> {
+        if std::time::Instant::now() >= self.0 {
+            return Err(RunFailure::parse(program, "receipt lookup expired"));
+        }
+        let mut command = told(program, args, cwd, env);
+        if program == "bd" {
+            command
+                .env("BEADS_DOLT_AUTO_START", "0")
+                .env("BD_DOLT_AUTO_START", "false")
+                .env("BD_DOLT_SHARED_SERVER", "false")
+                .env("BEADS_DOLT_SHARED_SERVER", "false")
+                .env("BD_NO_HOOKS", "true");
+        }
+        let bytes = crate::collect::omo::bounded_output(command, self.0, 262_144)
+            .map_err(|error| RunFailure::parse(program, error))?;
+        String::from_utf8(bytes).map_err(|error| RunFailure::parse(program, error))
+    }
+}
+
 impl Runner for RealRunner {
     fn run(
         &self,

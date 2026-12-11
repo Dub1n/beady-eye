@@ -17,6 +17,7 @@ use ratatui::crossterm::event::KeyEvent;
 use crate::app::{armed_unread, Arming, Asked, Awaited, Outstanding, Reading, Wanted};
 use crate::collect::changes::Heard;
 use crate::collect::panes::Answer;
+use crate::config::Config;
 use crate::model::join::BeadKey;
 use crate::model::snapshot::Snapshot;
 use crate::view::{Action, Motion, Notch, Typing};
@@ -45,6 +46,7 @@ pub(super) enum Event {
     /// Something outside says it covers this project and nothing in it has
     /// moved, so there is nothing to read.
     Covered(String),
+    ReceiptBinding,
     /// A collection has come back.
     Collected(Box<Snapshot>),
     /// What was standing, drawn again under a new focus. No read was asked
@@ -337,6 +339,7 @@ enum Waited {
 /// A bounded, independent clock for pane metadata. A slow collector
 /// cannot accumulate a queue of refreshes.
 struct PaneRefresh {
+    receipt_pending: bool,
     due: std::time::Instant,
     pending: bool,
     interval: Duration,
@@ -344,10 +347,25 @@ struct PaneRefresh {
 
 const PANE_REFRESH: Duration = Duration::from_secs(30);
 
+pub(super) fn pane_interval(cfg: &Config) -> Duration {
+    if cfg.read().any(|project| {
+        cfg.omo
+            .get(&project.name)
+            .is_some_and(|omo| omo.observation_directory.is_some())
+    }) {
+        // The observer publishes once a second and its frames expire after
+        // three seconds. Redraw from standing rows, not another tracker read.
+        Duration::from_secs(1)
+    } else {
+        PANE_REFRESH
+    }
+}
+
 impl PaneRefresh {
     fn new(now: std::time::Instant, interval: Duration) -> Self {
         Self {
             due: now + interval,
+            receipt_pending: false,
             pending: false,
             interval,
         }
@@ -358,7 +376,8 @@ impl PaneRefresh {
     }
 
     fn ask_if_due(&mut self, now: std::time::Instant, ask: &Sender<Asked>) {
-        if !self.pending && now >= self.due {
+        if !self.pending && (now >= self.due || self.receipt_pending) {
+            self.receipt_pending = false;
             // A closed collector cannot answer; do not spin on its deadline.
             self.pending = true;
             let _ = ask.send(Asked::RefreshPanes);
@@ -373,6 +392,13 @@ impl PaneRefresh {
     fn observed(&mut self, now: std::time::Instant) {
         if !self.pending {
             self.due = now + self.interval;
+        }
+    }
+
+    fn reconfigure(&mut self, now: std::time::Instant, interval: Duration) {
+        if self.interval != interval {
+            self.interval = interval;
+            self.due = now + interval;
         }
     }
 }
@@ -406,6 +432,7 @@ fn wait(events: &Receiver<Event>, holds_for: Option<Duration>) -> Option<Waited>
 /// is being read — a forest with no rows and no mark would be a forest that
 /// looks read and is not. Where that ask happens is `run`'s business, which
 /// is where the order everything starts in is decided.
+#[cfg(test)]
 pub(super) fn drive(
     view: &mut dyn View,
     events: &Receiver<Event>,
@@ -429,9 +456,9 @@ pub(super) fn drive(
 
 #[expect(
     clippy::too_many_arguments,
-    reason = "Tests vary the independent pane deadline without changing loop inputs."
+    reason = "Native observation and ordinary views use different pane deadlines."
 )]
-fn drive_with_pane_interval(
+pub(super) fn drive_with_pane_interval(
     view: &mut dyn View,
     events: &Receiver<Event>,
     ask: &Sender<Asked>,
@@ -473,6 +500,9 @@ fn drive_with_pane_interval(
             // each of them does about the screen it says below.
             Waited::Aged => ran_out(view, drawn_at, Utc::now()),
             Waited::Event(event) => {
+                if matches!(event, Event::ReceiptBinding) {
+                    pane_refresh.receipt_pending = true;
+                }
                 if matches!(event, Event::PanesRefreshed(_)) {
                     pane_refresh.answered(std::time::Instant::now());
                 } else if matches!(event, Event::Collected(_) | Event::Redrawn(_)) {
@@ -507,7 +537,7 @@ fn drive_with_pane_interval(
         // A run reading a config file looks at it here; a run that found no
         // file to read has nothing to look at, and never will — the whole of
         // what it is working to came from the directory it was started in.
-        let noticed = looked_at(
+        let (noticed, interval) = looked_at(
             view,
             reload.as_mut(),
             &mut reading,
@@ -516,6 +546,9 @@ fn drive_with_pane_interval(
             &mut outstanding,
             now,
         );
+        if let Some(interval) = interval {
+            pane_refresh.reconfigure(std::time::Instant::now(), interval);
+        }
 
         if woken || told || lapsed || noticed {
             drawn_at = now;
@@ -568,14 +601,14 @@ fn looked_at(
     ask: &Sender<Asked>,
     outstanding: &mut Outstanding,
     now: DateTime<Utc>,
-) -> bool {
+) -> (bool, Option<Duration>) {
     let Some(reload) = reload else {
-        return view.reloaded(Reloaded::Untouched, now);
+        return (view.reloaded(Reloaded::Untouched, now), None);
     };
     let reloaded = reload.checks(now);
     let noticed = view.reloaded(reloaded, now);
     let Reloaded::Fresh(written) = reloaded else {
-        return noticed;
+        return (noticed, None);
     };
     reading.now_reading(arms(written), armed_unread(arms, written));
     outstanding.waits_out(written.tui.unanswered_after());
@@ -583,10 +616,10 @@ fn looked_at(
         .send(Asked::Reloaded(Box::new(written.clone())))
         .is_err()
     {
-        return noticed;
+        return (noticed, None);
     }
     let told = asked_for(view, outstanding, Wanted::Everything);
-    told || noticed
+    (told || noticed, Some(pane_interval(written)))
 }
 
 /// Ask for whatever the projects that arm themselves are now due to ask for.
@@ -897,6 +930,7 @@ fn answered(
         }
         Event::Scrolled(notch) => view.scrolled(notch),
         Event::Resize => true,
+        Event::ReceiptBinding => false,
         Event::Changed(wanted) => asked_for(view, outstanding, wanted),
         Event::Covered(covered) => {
             reading.covered(&covered, Utc::now());
@@ -2749,6 +2783,19 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn configured_observer_requests_redraw_before_a_frame_expires() {
+        let cfg = a_config(
+            "[[projects]]\nname='arkham'\npath='/srv/work/arkham'\n\
+             [omo.arkham]\ntask_directory='/srv/tasks'\nobservation_directory='/srv/observations'\n",
+        );
+        let start = std::time::Instant::now();
+        let mut refresh = PaneRefresh::new(start, pane_interval(&cfg));
+        let (ask, asked) = mpsc::channel();
+        refresh.ask_if_due(start + Duration::from_secs(1), &ask);
+        assert_eq!(asked.try_recv().ok(), Some(Asked::RefreshPanes));
+    }
+
+    #[test]
     fn pane_refresh_stays_bounded_until_answered() {
         let start = std::time::Instant::now();
         let interval = Duration::from_secs(2);
@@ -2767,6 +2814,36 @@ pub(super) mod tests {
         assert!(asked.try_recv().is_err());
         refresh.ask_if_due(start + interval * 21, &ask);
         assert_eq!(asked.try_recv().unwrap(), Asked::RefreshPanes);
+    }
+
+    #[test]
+    fn receipt_burst_redraws_without_waiting_for_a_clock_or_requesting_a_read() {
+        let (to_loop, events) = mpsc::channel();
+        let (ask, asked) = mpsc::channel();
+        for _ in 0..8 {
+            to_loop.send(Event::ReceiptBinding).unwrap();
+        }
+        let worker = thread::spawn(move || {
+            let mut view = Recorder::default();
+            drive_with_pane_interval(
+                &mut view,
+                &events,
+                &ask,
+                at_once(),
+                a_run_reading(vec![]),
+                &polling_every_interval(),
+                nothing_watched(),
+                Duration::from_secs(3600),
+            )
+            .unwrap();
+        });
+        assert_eq!(
+            asked.recv_timeout(Duration::from_secs(2)).unwrap(),
+            Asked::RefreshPanes
+        );
+        to_loop.send(Event::Key(key(KeyCode::Char('q')))).unwrap();
+        worker.join().unwrap();
+        assert!(asked.try_iter().next().is_none());
     }
 
     #[test]

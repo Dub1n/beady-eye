@@ -16,13 +16,16 @@ use std::time::SystemTime;
 
 pub mod history;
 mod observation;
+mod released;
+mod retention;
 mod runtime;
 pub use observation::PresenceState;
+pub(crate) use released::{confirmed_release, Release};
 mod sessions;
 mod stream;
 mod work_policy;
 pub use runtime::resolve_runtime_session;
-pub(crate) use work_policy::WorkPolicy;
+pub(crate) use work_policy::{bounded_output, WorkPolicy};
 
 const MAX_RECORD_BYTES: u64 = 256 * 1024;
 const MAX_BATCH_RECORDS: usize = 256;
@@ -174,6 +177,9 @@ pub struct Activity {
     pub coordinator_model: Option<String>,
     pub observed_at: Option<DateTime<Utc>>,
     pub fresh: Option<bool>,
+    /// Previously confirmed attribution retained for display, not live evidence.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub outdated: bool,
     pub acceptance_ready: bool,
     pub evidence: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -184,7 +190,8 @@ impl Activity {
     /// A current delegated child with independently qualified active execution.
     /// Coordinator activity, cached task state and presence alone are excluded.
     pub fn has_active_delegated_worker(&self) -> bool {
-        if self.state != ActivityState::Working
+        if self.outdated
+            || self.state != ActivityState::Working
             || self.attempt_id.as_deref().is_none_or(str::is_empty)
         {
             return false;
@@ -240,7 +247,8 @@ impl Activity {
     /// A fresh matched running task is positive execution evidence. A busy
     /// terminal, old receipt or stored in-progress status is not.
     pub fn execution_state(&self) -> ExecutionState {
-        if self.attempt_id.as_deref().is_none_or(str::is_empty)
+        if self.outdated
+            || self.attempt_id.as_deref().is_none_or(str::is_empty)
             || self.state == ActivityState::Conflict
         {
             return ExecutionState::Unknown;
@@ -283,7 +291,7 @@ impl Activity {
 
     /// Headless presence is measured separately from a worker's execution.
     pub fn presence_state(&self) -> PresenceState {
-        if self.state == ActivityState::Conflict {
+        if self.outdated || self.state == ActivityState::Conflict {
             return PresenceState::Unknown;
         }
         if !self.workers.is_empty() {
@@ -361,6 +369,8 @@ pub struct Reader {
     sessions: sessions::Sessions,
     streams: stream::Streams,
     stream_eligible: BTreeMap<StreamKey, bool>,
+    attribution: BTreeMap<(String, String), retention::Confirmed>,
+    attribution_conflicts: std::collections::BTreeSet<(String, String)>,
 }
 
 /// Only collector metadata survives parsing. Unknown values (including nested
@@ -509,6 +519,8 @@ impl Reader {
             sessions: sessions::Sessions::default(),
             streams: stream::Streams::default(),
             stream_eligible: Default::default(),
+            attribution: Default::default(),
+            attribution_conflicts: Default::default(),
         }
     }
 
@@ -517,7 +529,9 @@ impl Reader {
         self.sessions.begin_collection();
         self.observations.refresh(&self.config);
         self.stream_eligible.clear();
+        self.attribution_conflicts.clear();
         let mut batch = ActivityBatch::default();
+        let mut coordinator_times = BTreeMap::new();
         let dispatch_path = self.config.dispatch_path.as_str();
         let referenced = inputs
             .iter()
@@ -534,12 +548,12 @@ impl Reader {
         });
         for input in ordered_inputs {
             let mut activity = self.read_one(input);
-            self.coordinator_identity(&mut activity);
+            let coordinator_at = self.coordinator_identity(&mut activity);
             if activity.workers.is_empty() {
                 self.session_identity(&mut activity);
             }
             for worker in &mut activity.workers {
-                self.coordinator_identity(worker);
+                let _ = self.coordinator_identity(worker);
                 self.session_identity(worker);
             }
             if !activity.workers.is_empty() {
@@ -549,9 +563,11 @@ impl Reader {
             if activity.attempt_id.is_none() {
                 continue;
             }
-            batch
-                .activities
-                .insert((input.project.clone(), input.bead_id.clone()), activity);
+            let key = (input.project.clone(), input.bead_id.clone());
+            if let Some(at) = coordinator_at {
+                coordinator_times.insert(key.clone(), at);
+            }
+            batch.activities.insert(key, activity);
         }
         if self.config.runtime_directory.is_some() && self.config.observation_directory.is_none() {
             let coordinators = batch
@@ -597,6 +613,7 @@ impl Reader {
         for ((project, task_id), keys) in owners {
             if keys.len() > 1 {
                 for key in keys {
+                    self.attribution_conflicts.insert(key.clone());
                     if let Some(activity) = batch.activities.get_mut(&key) {
                         activity.evidence.push(format!("task {task_id} is shared by multiple current beads in project {project}; ownership is not exclusive"));
                         for worker in &mut activity.workers {
@@ -608,22 +625,47 @@ impl Reader {
                 }
             }
         }
+        if self.config.acceptance_ready_path.is_none() {
+            for input in inputs {
+                if let Some(activity) = batch
+                    .activities
+                    .get_mut(&(input.project.clone(), input.bead_id.clone()))
+                {
+                    apply_guarded_review(&self.config, input, activity);
+                }
+            }
+        }
+        self.retain_attribution(inputs, &mut batch, &coordinator_times);
         batch
     }
 
-    fn coordinator_identity(&mut self, activity: &mut Activity) {
+    fn coordinator_identity(&mut self, activity: &mut Activity) -> Option<DateTime<Utc>> {
         if activity.attempt_id.as_deref().is_none_or(str::is_empty) {
-            return;
+            return None;
         }
-        if let Some(baseline) = activity.coordinator.as_deref().and_then(|session| {
+        use observation::CoordinatorObservation::{Ambiguous, Missing, Observed};
+        let observed = activity.coordinator.as_deref().map_or(Missing, |session| {
             self.observations
                 .coordinator(&self.config, &activity.project, session, Utc::now())
-        }) {
-            activity.coordinator_presence = Some(baseline.presence);
-            activity.coordinator_identity = Some(baseline.identity);
-            activity.coordinator_model = baseline.model;
-            activity.evidence.push("fresh public coordinator context supplies ownership presence only; coordinator activity is not execution on every owned bead".into());
-        }
+        });
+        let observed_at = match observed {
+            Observed(baseline) => {
+                activity.coordinator_presence = Some(baseline.presence);
+                activity.coordinator_identity = Some(baseline.identity);
+                activity.coordinator_model = baseline.model;
+                activity.evidence.push("fresh public coordinator context supplies ownership presence only; coordinator activity is not execution on every owned bead".into());
+                Some(baseline.observed_at)
+            }
+            Ambiguous => {
+                self.attribution_conflicts
+                    .insert((activity.project.clone(), activity.bead_id.clone()));
+                activity
+                    .evidence
+                    .push("coordinator observation is ambiguous".into());
+                None
+            }
+            Missing => None,
+        };
         if let Some((directory, session)) = self
             .config
             .session_directory
@@ -642,6 +684,7 @@ impl Reader {
                     .push(format!("coordinator identity unavailable: {reason}")),
             }
         }
+        observed_at
     }
 
     fn session_identity(&mut self, activity: &mut Activity) {
@@ -729,10 +772,16 @@ impl Reader {
                 .map(|s| bounded(s.to_owned()));
         }
         let Some(dispatch) = path_value(&input.fields, &self.config.dispatch_path) else {
+            if result.worker_type.as_deref() == Some("direct") {
+                apply_review_readiness(&self.config, input, &mut result, true);
+            }
             result.evidence.push("dispatch metadata missing".into());
             return result;
         };
         if dispatch.is_null() {
+            if result.worker_type.as_deref() == Some("direct") {
+                apply_review_readiness(&self.config, input, &mut result, true);
+            }
             result.evidence.push("no current dispatch receipt".into());
             return result;
         }
@@ -943,6 +992,10 @@ impl Reader {
                 Ok(observed) => Some(observed),
                 Err(reason) => {
                     observer_conflict = reason.is_conflict();
+                    if matches!(reason, observation::QualificationError::MissingGeneration) {
+                        self.attribution_conflicts
+                            .insert((input.project.clone(), input.bead_id.clone()));
+                    }
                     result
                         .evidence
                         .push(format!("current-worker observer: {}", reason.reason()));
@@ -956,7 +1009,7 @@ impl Reader {
             None
         };
         let record_session = text(&value, "child_session_id");
-        if observed.is_none()
+        if self.config.observation_directory.is_none()
             && record_session
                 .as_deref()
                 .zip(receipt_session.as_deref())
@@ -1069,6 +1122,10 @@ impl Reader {
             None
         };
         if let Some(observed) = observed {
+            if observed.ambiguous {
+                self.attribution_conflicts
+                    .insert((input.project.clone(), input.bead_id.clone()));
+            }
             result.child_session = observed.session;
             let terminal = matches!(
                 native_status.as_str(),
@@ -1100,6 +1157,8 @@ impl Reader {
             .flatten()
             .and_then(|(b, _)| serde_json::from_slice::<NativeRecord>(&b).ok());
             if readback.as_ref().map(|r| &r.0) != Some(&value) {
+                self.attribution_conflicts
+                    .insert((input.project.clone(), input.bead_id.clone()));
                 result.child_session = None;
                 result.effective_model = None;
                 result.state = ActivityState::Unknown;
@@ -1143,23 +1202,7 @@ impl Reader {
             &self.config.attempt_path,
             result.attempt_id.as_deref(),
         );
-        let readiness = self
-            .config
-            .acceptance_ready_path
-            .as_deref()
-            .and_then(|path| path_value(&input.fields, path));
-        let readiness_for_attempt = readiness.and_then(Value::as_object).is_some_and(|ready| {
-            ready.get("ready") == Some(&Value::Bool(true))
-                && ready.get("attemptId").and_then(Value::as_str) == result.attempt_id.as_deref()
-        });
-        result.acceptance_ready =
-            readiness_for_attempt && result.state == ActivityState::Finished && check == Some(true);
-        if readiness_for_attempt && !result.acceptance_ready {
-            result.state = ActivityState::Conflict;
-            result.evidence.push("acceptance readiness is not bound to a completed current task with passing current checks".into());
-        } else if result.acceptance_ready {
-            result.state = ActivityState::AwaitingAcceptance;
-        }
+        apply_review_readiness(&self.config, input, &mut result, false);
         result
             .evidence
             .push("matched current-attempt native task record".into());
@@ -1305,6 +1348,7 @@ fn empty_activity(input: &BeadInput) -> Activity {
         coordinator_model: None,
         observed_at: None,
         fresh: None,
+        outdated: false,
         acceptance_ready: false,
         evidence: Vec::new(),
         workers: Vec::new(),
@@ -1486,6 +1530,74 @@ fn referenced_task_ids(input: &BeadInput, dispatch_path: &str) -> Vec<String> {
             .unwrap_or_default(),
     }
 }
+fn apply_review_readiness(
+    config: &OmoConfig,
+    input: &BeadInput,
+    activity: &mut Activity,
+    direct: bool,
+) {
+    let Some(path) = config.acceptance_ready_path.as_deref() else {
+        return;
+    };
+    let Some(attempt) = activity.attempt_id.as_deref().filter(|id| !id.is_empty()) else {
+        return;
+    };
+    if !may_show_handoff(input) || !ready_for(path_value(&input.fields, path), attempt) {
+        return;
+    }
+    let passing = current_check(
+        input,
+        &config.check_path,
+        &config.attempt_path,
+        Some(attempt),
+    );
+    if (direct || activity.state == ActivityState::Finished) && passing == Some(true) {
+        activity.acceptance_ready = true;
+        activity.state = ActivityState::AwaitingAcceptance;
+    } else {
+        activity.state = ActivityState::Conflict;
+        activity.evidence.push("acceptance readiness is not bound to a completed current task with passing current checks".into());
+    }
+}
+
+fn may_show_handoff(input: &BeadInput) -> bool {
+    input.bead_status.as_deref().is_some_and(|status| {
+        status.eq_ignore_ascii_case("inprogress") || status.eq_ignore_ascii_case("in_progress")
+    })
+}
+
+fn ready_for(readiness: Option<&Value>, attempt: &str) -> bool {
+    readiness.is_some_and(|ready| {
+        ready.get("ready").and_then(Value::as_bool) == Some(true)
+            && ready.get("attemptId").and_then(Value::as_str) == Some(attempt)
+    })
+}
+
+fn apply_guarded_review(config: &OmoConfig, input: &BeadInput, activity: &mut Activity) {
+    let Some(attempt) = activity.attempt_id.as_deref().filter(|id| !id.is_empty()) else {
+        return;
+    };
+    if !may_show_handoff(input) {
+        return;
+    }
+    let proof = path_value(&input.fields, &config.check_path);
+    if !proof.is_some_and(|proof| {
+        proof.get("attemptId").and_then(Value::as_str) == Some(attempt)
+            && proof.get("passed").and_then(Value::as_bool) == Some(true)
+            && ready_for(proof.get("reviewReady"), attempt)
+    }) {
+        return;
+    }
+    activity.acceptance_ready = true;
+    // Keep native Working, Unknown and conflicting evidence independent of the
+    // handoff. A native worker may still be running its final turn.
+    if activity.state == ActivityState::Finished
+        || activity.worker_type.as_deref() == Some("direct")
+    {
+        activity.state = ActivityState::AwaitingAcceptance;
+    }
+}
+
 fn current_check(
     input: &BeadInput,
     path: &str,
@@ -2550,6 +2662,29 @@ mod tests {
             assert!(!activity.acceptance_ready, "{_label}");
         }
     }
+
+    #[test]
+    fn a_previous_check_attempt_cannot_supply_guarded_readiness() {
+        let mut reader = reader_with(record("completed"));
+        let mut row = input();
+        // The response contains a readiness field for the current attempt, but
+        // the enclosing proof itself belongs to a prior attempt.
+        row.fields["metadata"]["qrclipWork"]["checked"] = serde_json::json!({
+            "attemptId":"old-attempt",
+            "passed":true,
+            "reviewReady":{"attemptId":"attempt-1","ready":true}
+        });
+        let activity = reader
+            .collect(&[row])
+            .activities
+            .into_values()
+            .next()
+            .unwrap();
+        assert_eq!(activity.state, ActivityState::Finished);
+        assert!(!activity.acceptance_ready);
+        fs::remove_dir_all(reader.config.task_directory).unwrap();
+    }
+
     #[test]
     fn age_is_reported_and_not_treated_as_liveness() {
         let dir = temp_dir("stale");

@@ -6,6 +6,114 @@ use std::collections::BTreeMap;
 use std::fs;
 
 #[test]
+fn observer_loss_retains_only_last_known_fields_until_a_fresh_baseline() {
+    let mut ground = Ground::new();
+    ground.input.fields["metadata"]["qrclipDispatch"]["childSession"] = json!("child-old");
+    ground.frame["workers"][0]["presence"] = json!("live_busy");
+    ground.frame["workers"][0]["execution"] = json!("active");
+    ground.write();
+    let mut reader = Reader::new(ground.config.clone());
+    let collect = |reader: &mut Reader, ground: &Ground| {
+        reader
+            .collect(std::slice::from_ref(&ground.input))
+            .activities
+            .into_values()
+            .next()
+            .unwrap()
+    };
+    let before = collect(&mut reader, &ground);
+    assert!(before.has_active_delegated_worker());
+
+    let frame = ground
+        .config
+        .observation_directory
+        .as_ref()
+        .unwrap()
+        .join("frame-test.json");
+    fs::remove_file(&frame).unwrap();
+    for _ in 0..2 {
+        let lost = collect(&mut reader, &ground);
+        assert!(lost.outdated);
+        assert_eq!(lost.model_label(), before.model_label());
+        assert_eq!(lost.observed_at, before.observed_at);
+        assert_eq!(lost.worker_identity, before.worker_identity);
+        assert_eq!(lost.child_session, before.child_session);
+        assert_eq!(lost.presence_state(), PresenceState::Unknown);
+        assert_eq!(lost.execution_state(), ExecutionState::Unknown);
+        assert_eq!(lost.state, ActivityState::Unknown);
+        assert!(!lost.acceptance_ready);
+        assert!(!lost.has_active_delegated_worker());
+    }
+    // Restoring the original bytes can make the frame readable before its
+    // TTL elapses, but cannot establish that observation has resumed.
+    ground.write();
+    let replayed = collect(&mut reader, &ground);
+    assert!(replayed.outdated);
+    assert_eq!(replayed.observed_at, before.observed_at);
+    assert!(!replayed.has_active_delegated_worker());
+
+    let now = Utc::now();
+    ground.frame["sequence"] = json!(2);
+    ground.frame["observedAt"] = json!(now);
+    ground.frame["expiresAt"] = json!(now + chrono::Duration::seconds(3));
+    ground.frame["workers"][0]["observedAt"] = json!(now);
+    ground.frame["workers"][0]["model"] = json!("invented/sapling");
+    ground.write();
+    let recovered = collect(&mut reader, &ground);
+    assert!(!recovered.outdated);
+    assert_eq!(recovered.model_label(), Some("sapling"));
+    assert!(recovered.has_active_delegated_worker());
+}
+
+#[test]
+fn observer_loss_does_not_reuse_attribution_after_an_identity_change() {
+    for change in ["attempt", "receipt", "child", "generation", "revoked"] {
+        let mut ground = Ground::new();
+        ground.write();
+        let mut reader = Reader::new(ground.config.clone());
+        let collect = |reader: &mut Reader, ground: &Ground| {
+            reader
+                .collect(std::slice::from_ref(&ground.input))
+                .activities
+                .into_values()
+                .next()
+                .unwrap()
+        };
+        assert_eq!(collect(&mut reader, &ground).model_label(), Some("Luna"));
+        match change {
+            "attempt" => {
+                ground.input.fields["metadata"]["qrclipWork"]["attempt"]["id"] = json!("attempt-b")
+            }
+            "receipt" => {
+                ground.input.fields["metadata"]["qrclipDispatch"]["toolCallId"] = json!("call-b")
+            }
+            "child" => ground.native["child_session_id"] = json!("child-replacement"),
+            "generation" => ground.native["notification"]["run_epoch"] = json!(8),
+            "revoked" => {
+                let mut denied = ground.frame["admissions"][0].clone();
+                denied["invalid"] = json!(true);
+                write_cache(&ground, denied).unwrap();
+            }
+            _ => unreachable!(),
+        }
+        ground.write();
+        fs::remove_file(
+            ground
+                .config
+                .observation_directory
+                .as_ref()
+                .unwrap()
+                .join("frame-test.json"),
+        )
+        .unwrap();
+        let result = collect(&mut reader, &ground);
+        assert!(!result.outdated, "{change}");
+        assert_eq!(result.model_label(), None, "{change}");
+        assert_eq!(result.worker_identity, None, "{change}");
+    }
+}
+
+#[test]
 fn durable_admission_keeps_settlement_and_history_after_frame_shutdown() {
     let mut ground = Ground::new();
     ground.native["status"] = json!("completed");

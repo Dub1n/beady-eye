@@ -18,6 +18,7 @@ use chrono::{DateTime, TimeDelta, Utc};
 use serde_json::Value;
 
 use crate::collect::agents::Agents;
+use crate::collect::omo::{OmoConfig, Reader, WorkPolicy};
 use crate::collect::run::{FailureKind, RunFailure};
 use crate::collect::tracker::{OpenFailure, Trackers};
 use crate::collect::worktree;
@@ -151,6 +152,14 @@ fn placed(pane: Pane) -> Pane {
     pane.with_cwd_in_the_main_working_tree(main_tree)
 }
 
+struct ActivityReader {
+    project: Project,
+    root: Option<std::path::PathBuf>,
+    configured: OmoConfig,
+    effective: OmoConfig,
+    reader: Reader,
+}
+
 /// What each project's tracker last said, kept between collections.
 ///
 /// Reading a tracker is dozens of round trips; joining what came back is a
@@ -162,9 +171,8 @@ fn placed(pane: Pane) -> Pane {
 #[derive(Default)]
 pub struct Collection {
     /// Keep native readers and last successful evidence across snapshots.
-    activity_readers: std::sync::Mutex<
-        BTreeMap<String, (crate::collect::omo::OmoConfig, crate::collect::omo::Reader)>,
-    >,
+    activity_readers: std::sync::Mutex<BTreeMap<String, ActivityReader>>,
+    audit: std::sync::Mutex<super::audit::Observations>,
     read: BTreeMap<String, Read>,
     /// Bounded observations made during this viewer's lifetime.
     activity_history: std::sync::Mutex<crate::collect::omo::history::History>,
@@ -445,6 +453,15 @@ impl Collection {
             self.reach_across(cfg);
             match self.draw(cfg, trackers, panes, out_of_reach, provider, filter, now) {
                 Ok(mut snapshot) => {
+                    for project in cfg.read() {
+                        let history = trackers.journal(project);
+                        if !history.entries.is_empty() || history.lost != 0 || history.discontinuous
+                        {
+                            snapshot
+                                .tracker_journals
+                                .insert(project.name.clone(), history);
+                        }
+                    }
                     let unanswered = trackers.unanswered_by_the_watcher();
                     snapshot.unanswered_by_the_watcher = self
                         .widened(cfg)
@@ -742,7 +759,6 @@ impl Collection {
         }
         // Share one fresh decision between native identity and activity reads.
         // Base tracker and pane collection do not use the work integration.
-        use crate::collect::omo::WorkPolicy;
         let policies: BTreeMap<_, _> = cfg
             .read()
             .filter_map(|project| {
@@ -853,40 +869,121 @@ impl Collection {
             .activity_readers
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        readers.retain(|project, _| cfg.omo.contains_key(project));
+        let projects: BTreeMap<_, _> = cfg.read().map(|p| (p.name.as_str(), p)).collect();
+        readers.retain(|name, entry| {
+            let policy = policies.get(name.as_str());
+            !matches!(policy, Some(WorkPolicy::Denied(_)))
+                && projects.get(name.as_str()).copied() == Some(&entry.project)
+                && cfg.omo.get(name) == Some(&entry.configured)
+                && policy.and_then(WorkPolicy::root) == entry.root.as_deref()
+                && (!matches!(policy, Some(WorkPolicy::Unavailable { .. }))
+                    || entry
+                        .configured
+                        .task_directory
+                        .canonicalize()
+                        .is_ok_and(|directory| directory == entry.effective.task_directory))
+        });
         for (project, work) in &answered {
-            if !cfg.omo.contains_key(*project) {
+            let (Some(configured), Some(&identity)) =
+                (cfg.omo.get(*project), projects.get(project))
+            else {
                 continue;
-            }
+            };
             let inputs: Vec<_> = work
                 .beads
                 .iter()
-                .map(|bead| crate::collect::omo::BeadInput::from_bead(*project, bead))
+                .map(|bead| {
+                    let mut input = crate::collect::omo::BeadInput::from_bead(*project, bead);
+                    if configured.observation_directory.is_some()
+                        && configured.dispatch_path == "metadata.qrclipDispatch"
+                        && configured.attempt_path == "metadata.qrclipWork.attempt"
+                    {
+                        if let Some(binding) = trackers.receipt(identity, bead) {
+                            if input.fields["metadata"].is_null() {
+                                input.fields["metadata"] = serde_json::json!({});
+                            }
+                            if let Some(metadata) = input.fields["metadata"].as_object_mut() {
+                                let work = metadata
+                                    .entry("qrclipWork")
+                                    .or_insert_with(|| serde_json::json!({}));
+                                if let Some(work) = work.as_object_mut() {
+                                    work.insert("attempt".into(), binding["attempt"].clone());
+                                    metadata.insert(
+                                        "qrclipDispatch".into(),
+                                        binding["receipt"].clone(),
+                                    );
+                                }
+                            }
+                        }
+                    }
+                    input
+                })
                 .collect();
-            let mut batch = if let Some(config) = readable(project) {
-                let entry = readers.entry(project.to_string()).or_insert_with(|| {
-                    (
-                        config.clone(),
-                        crate::collect::omo::Reader::new(config.clone()),
-                    )
-                });
-                if &entry.0 != config {
-                    *entry = (
-                        config.clone(),
-                        crate::collect::omo::Reader::new(config.clone()),
-                    );
+            let policy = policies.get(project);
+            let mut batch = if let Some(effective) = readable(project) {
+                if readers
+                    .get(*project)
+                    .is_some_and(|entry| &entry.effective != effective)
+                {
+                    readers.remove(*project);
                 }
-                entry.1.collect(&inputs)
+                readers
+                    .entry(project.to_string())
+                    .or_insert_with(|| ActivityReader {
+                        project: identity.clone(),
+                        root: policy
+                            .and_then(WorkPolicy::root)
+                            .map(std::path::Path::to_owned),
+                        configured: configured.clone(),
+                        effective: effective.clone(),
+                        reader: Reader::new(effective.clone()),
+                    })
+                    .reader
+                    .collect(&inputs)
+            } else if matches!(policy, Some(WorkPolicy::Unavailable { .. })) {
+                readers
+                    .get_mut(*project)
+                    .map_or_else(Default::default, |entry| {
+                        entry.reader.attribution_unavailable(&inputs)
+                    })
             } else {
-                readers.remove(*project);
                 Default::default()
             };
-            if let Some(policy) = policies.get(project) {
+            if let Some(policy) = policy {
                 policy.add_evidence(&inputs, &mut batch);
             }
             activities.extend(batch.activities);
         }
         drop(readers);
+        let changes = super::audit::recent_changes();
+        if !changes.is_empty() {
+            for (project, work) in &answered {
+                let Some(root) = cfg
+                    .read()
+                    .find(|configured| configured.name == *project && configured.database.is_none())
+                    .and_then(|configured| configured.path.canonicalize().ok())
+                else {
+                    continue;
+                };
+                let Some(root) = root.to_str() else { continue };
+                for bead in &work.beads {
+                    if changes
+                        .get(&(root.to_owned(), bead.id.clone()))
+                        .zip(bead.updated_at)
+                        .is_none_or(|(archived, collected)| *archived <= collected)
+                    {
+                        continue;
+                    }
+                    if let Some(activity) =
+                        activities.get_mut(&(project.to_string(), bead.id.clone()))
+                    {
+                        if activity.attempt_id.is_some() {
+                            activity.mark_archived_change();
+                        }
+                    }
+                }
+            }
+        }
         // Native ownership belongs to the validated project source rows,
         // independently of whether a displayed tree was assembled across projects.
         let native_rows: Vec<_> = answered
@@ -904,7 +1001,7 @@ impl Collection {
                 .unwrap_or_else(|e| e.into_inner());
             history.observe(&activities, now);
             for (key, activity) in &mut activities {
-                if readable(&key.0).is_none() {
+                if activity.outdated || readable(&key.0).is_none() {
                     continue;
                 }
                 if let Some(bead) = history.beads().get(key) {
@@ -1051,6 +1148,11 @@ impl Collection {
         );
         snapshot.out_of_focus = out_of_focus;
         snapshot.off_focus_workers = off_focus_workers.into_iter().collect();
+        snapshot.outdated_attribution = activities.values().any(|activity| activity.outdated);
+        self.audit
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .record(cfg, &snapshot);
         Ok(snapshot)
     }
 
@@ -1462,9 +1564,11 @@ mod tests {
         let project = root.0.join("dunwich");
         let tasks = root.0.join("tasks");
         let task_alias = root.0.join("task-link");
+        let replacement = root.0.join("replacement-tasks");
         let executable = root.0.join("work-cli");
         fs::create_dir(&project).unwrap();
         fs::create_dir(&tasks).unwrap();
+        fs::create_dir(&replacement).unwrap();
         symlink(&tasks, &task_alias).unwrap();
         let script = |source: &str| {
             fs::write(&executable, source).unwrap();
@@ -1487,7 +1591,9 @@ work_policy_executable = {executable:?}
         let trackers = dunwich_with(dunwich_holding(
             r#"[
               {"id":"dun-7","title":"raise the mast","status":"in_progress","issue_type":"epic",
-               "metadata":{"qrclipWork":{"attempt":{"id":"attempt-1","coordinator":"owner-1"}},
+               "metadata":{"qrclipWork":{"attempt":{"id":"attempt-1","coordinator":"owner-1"},
+                 "checked":{"attemptId":"attempt-1","passed":true,
+                   "reviewReady":{"attemptId":"attempt-1","ready":true}}},
                 "qrclipDispatch":{"attemptId":"attempt-1","taskId":"task-1","childSession":"worker-1","nativeStatus":"running"}}},
               {"id":"dun-7.1","title":"fit the beam","status":"open","issue_type":"task",
                "dependencies":[{"depends_on_id":"dun-7","type":"parent-child"}]}
@@ -1510,30 +1616,52 @@ work_policy_executable = {executable:?}
             tasks.join("task-1.json"),
             serde_json::json!({
                 "task_id":"task-1","parent_session_id":"owner-1","child_session_id":"worker-1",
-                "status":"running","updated_at":Utc::now().to_rfc3339()
+                "status":"running","updated_at":Utc::now().to_rfc3339(),"model":"invented/seed"
             })
             .to_string(),
         )
         .unwrap();
         let mut collection = Collection::default();
-        for (identity, level, reason, allowed) in [
-            (project.as_path(), "observation", None, true),
-            (project.as_path(), "disabled", Some("outside scope"), false),
+        for (index, (identity, level, reason, retained)) in [
+            (project.as_path(), None, None, false),
+            (project.as_path(), Some("observation"), None, false),
+            (project.as_path(), None, None, true),
+            (project.as_path(), Some("observation"), None, false),
+            (
+                project.as_path(),
+                Some("disabled"),
+                Some("outside scope"),
+                false,
+            ),
+            (project.as_path(), None, None, false),
+            (project.as_path(), Some("observation"), None, false),
             (
                 root.0.as_path(),
-                "delegation",
+                Some("delegation"),
                 Some("does not match"),
                 false,
             ),
-        ] {
-            fs::write(
-                project.join("decision.json"),
-                serde_json::json!({
+            (project.as_path(), None, None, false),
+            (project.as_path(), Some("observation"), None, false),
+            (project.as_path(), None, None, false),
+            (project.as_path(), None, None, false),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            if index >= 10 {
+                fs::remove_file(&task_alias).unwrap();
+                symlink(if index == 10 { &replacement } else { &tasks }, &task_alias).unwrap();
+            }
+            let decision = level.map_or_else(
+                || "{".into(),
+                |level| {
+                    serde_json::json!({
                     "version":1,"project":identity,"level":level,"source":"project","reason":reason
-                })
-                .to_string(),
-            )
-            .unwrap();
+                }).to_string()
+                },
+            );
+            fs::write(project.join("decision.json"), decision).unwrap();
             let snapshot = collection.collect(
                 &cfg,
                 &panes,
@@ -1553,14 +1681,26 @@ work_policy_executable = {executable:?}
             let bead = node(tree, "dun-7");
             let activity = bead.activity.as_ref().unwrap();
             let has = |text: &str| activity.evidence.iter().any(|entry| entry.contains(text));
-            if allowed {
+            assert_eq!(snapshot.outdated_attribution, retained);
+            assert_eq!(activity.outdated, retained);
+            if level == Some("observation") {
                 assert_eq!(activity.state, ActivityState::Working, "{activity:?}");
+                assert!(activity.acceptance_ready);
                 assert!(has("observation (project)"));
                 assert!(has("live identity unavailable"));
             } else {
                 assert_eq!(activity.state, ActivityState::Unknown);
-                assert_eq!(activity.task_id, None);
-                assert!(has(reason.unwrap()), "{activity:?}");
+                assert!(!activity.acceptance_ready);
+                assert_eq!(
+                    activity.execution_state(),
+                    crate::collect::omo::ExecutionState::Unknown
+                );
+                assert_eq!(activity.task_id.as_deref(), retained.then_some("task-1"));
+                assert_eq!(activity.model_label(), retained.then_some("seed"));
+                assert!(
+                    has(reason.unwrap_or("evaluator unavailable")),
+                    "{activity:?}"
+                );
                 assert!(!has("observed worker history"));
                 assert_eq!(
                     bead.agent
