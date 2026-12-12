@@ -23,4 +23,4 @@ if [ "$#" -eq 0 ] &&
     esac
   fi
 fi
-exec "$viewer_dir/bdi-real" "$@"
+exec "${BDI_VIEWER_BINARY:-$viewer_dir/bdi-real}" "$@"
