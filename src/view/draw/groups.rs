@@ -16,27 +16,22 @@ pub(super) fn group_line(prefix: &str, group: &Group, fold: Option<bool>, ascii:
     let said = match group.kind {
         GroupKind::FailedProjects => phrase::failed_projects(group.count),
         GroupKind::Conflicts => phrase::conflicts(group.count),
-        GroupKind::HiddenTrees => {
-            let said = phrase::hidden_trees(group.count, group.with_findings);
-            return Fitted::new(
-                vec![Span::raw(format!("{prefix}{} {said}", group.count))],
-                Vec::new(),
-                Vec::new(),
-            );
-        }
+        GroupKind::HiddenTrees => phrase::hidden_trees(group.count, group.with_findings),
         GroupKind::Unattributed => phrase::unattributed(group.count),
         GroupKind::Unconfigured => phrase::unconfigured(group.count),
     };
-    let style = palette::ATTENTION;
+    let (mark, style) = if group.kind == GroupKind::HiddenTrees {
+        ("#", palette::QUIET)
+    } else {
+        ("!", palette::ATTENTION)
+    };
     let arrow = fold.map_or(" ", |open| crate::view::lines::marker_with(open, ascii));
     Fitted::new(
         vec![
             Span::raw(prefix.to_string()),
-            Span::raw("("),
-            Span::styled(group.count.to_string(), style),
-            Span::raw(")"),
+            Span::styled(format!("({mark})"), style),
             Span::raw(arrow),
-            Span::styled(said, style),
+            Span::styled(format!("{} {said}", group.count), style),
         ],
         Vec::new(),
         Vec::new(),
@@ -156,9 +151,7 @@ mod tests {
             .chain(GroupKind::UNDER_A_PROJECT)
     }
 
-    /// The filter hides trees, and it takes their findings with them. Saying
-    /// only how many trees are hidden would read as "nothing to see here"
-    /// while some of them are broken.
+    /// Quiet trees use the quiet marker; findings keep the qualified label.
     #[test]
     fn the_hidden_trees_group_admits_that_what_it_hides_is_not_empty() {
         let quiet = Group {
@@ -173,12 +166,37 @@ mod tests {
         };
 
         assert_eq!(
-            Painted::of(group_line(SHUT, &quiet, Some(false), false), 64, 1).rows()[0].trim_end(),
-            "▸ 4 trees with no live agent"
+            Painted::of(group_line("", &quiet, Some(false), false), 64, 1).rows()[0].trim_end(),
+            "(#)▸ 4 trees with no live agent"
         );
         assert_eq!(
-            Painted::of(group_line(SHUT, &broken, Some(false), false), 64, 1).rows()[0].trim_end(),
-            "▸ 4 trees with no live agent · 2 with findings"
+            Painted::of(group_line("", &broken, Some(false), false), 64, 1).rows()[0].trim_end(),
+            "(#)▸ 4 trees with no live agent · 2 with findings"
+        );
+    }
+
+    #[test]
+    fn group_marks_keep_nested_prefixes_and_ascii_fold_spacing() {
+        let warning = Group {
+            kind: GroupKind::Unattributed,
+            project: None,
+            count: 2,
+            with_findings: 0,
+        };
+        let quiet = Group {
+            kind: GroupKind::HiddenTrees,
+            project: None,
+            count: 73,
+            with_findings: 0,
+        };
+
+        assert_eq!(
+            Painted::of(group_line("  └─", &warning, Some(true), true), 80, 1).rows()[0].trim_end(),
+            "  └─(!)v 2 unclaimed panes"
+        );
+        assert_eq!(
+            Painted::of(group_line("  ├─", &quiet, Some(false), true), 80, 1).rows()[0].trim_end(),
+            "  ├─(#)> 73 trees with no live agent"
         );
     }
 
@@ -195,11 +213,9 @@ mod tests {
         );
     }
 
-    /// A group holding something that went wrong is marked as such. The one
-    /// that holds whole roots is not: the reader asked the filter for those
-    /// roots to be out of the way.
+    /// Warning groups use the warning marker and retain warning palette.
     #[test]
-    fn a_group_count_matches_the_title_colour_while_brackets_stay_neutral() {
+    fn a_group_mark_and_title_share_the_status_colour() {
         for kind in every_kind().filter(|kind| *kind != GroupKind::HiddenTrees) {
             let group = Group {
                 kind,
@@ -208,12 +224,11 @@ mod tests {
                 with_findings: 0,
             };
             let runs = Painted::of(group_line("", &group, Some(false), false), 80, 1).row(0);
-            assert_eq!(runs[0].said, "(");
-            assert_eq!(runs[0].style.fg, Some(Color::Reset));
-            assert_eq!(runs[1].said, "2");
-            assert_eq!(runs[1].style.fg, palette::ATTENTION.fg);
-            assert_eq!(runs[2].said, ")▸ ");
-            assert_eq!(runs[2].style.fg, Some(Color::Reset));
+            assert_eq!(runs[0].said, "(!)");
+            assert_eq!(runs[0].style.fg, palette::ATTENTION.fg);
+            assert_eq!(runs[1].said, "▸ ");
+            assert_eq!(runs[1].style.fg, Some(Color::Reset));
+            assert_eq!(runs[2].style.fg, palette::ATTENTION.fg);
         }
     }
 
@@ -230,9 +245,9 @@ mod tests {
         };
 
         assert_eq!(
-            Painted::of(group_line("  └─▸ ", &group, Some(false), false), 100, 1).rows()[0]
+            Painted::of(group_line("  └── ", &group, Some(false), false), 100, 1).rows()[0]
                 .trim_end(),
-            "  └─▸ 1 tree with no live agent"
+            "  └── (#)▸ 1 tree with no live agent"
         );
     }
 
@@ -255,7 +270,7 @@ mod tests {
     /// one. Drawn in the terminal's own foreground the column of arrows reads
     /// as the one control it is, whatever the group beside each says.
     #[test]
-    fn a_groups_fold_arrow_is_drawn_in_the_terminals_own_colour() {
+    fn a_group_fold_arrow_is_drawn_in_the_terminals_own_colour() {
         for kind in every_kind().filter(|kind| *kind != GroupKind::HiddenTrees) {
             let group = Group {
                 kind,
@@ -267,7 +282,7 @@ mod tests {
             assert!(
                 painted
                     .iter()
-                    .any(|run| run.said.contains(")▸ ") && run.style.fg == Some(Color::Reset)),
+                    .any(|run| run.said.contains("▸ ") && run.style.fg == Some(Color::Reset)),
                 "{kind:?}: {painted:?}"
             );
         }

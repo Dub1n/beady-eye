@@ -233,6 +233,85 @@ fn a_hidden_tree_with_nothing_wrong_in_it_is_only_counted_as_hidden() {
     assert_eq!(group.with_findings, 0);
 }
 
+#[test]
+fn quiet_group_counts_only_completed_work_that_can_be_shown() {
+    let completed = tree_of(
+        "harbour",
+        r#"[{"id":"hbr-done","title":"Completed channel","status":"closed"}]"#,
+    );
+    let active = tree_of(
+        "harbour",
+        r#"[{"id":"hbr-open","title":"Open channel","status":"open"}]"#,
+    );
+    let mut forest = flatten_compact(gather(
+        vec![completed, active],
+        Vec::new(),
+        Filter::LiveAgents,
+    ));
+
+    assert_eq!(hidden_trees_group(&forest, "harbour").count, 1);
+    let group = forest
+        .lines()
+        .iter()
+        .position(|line| {
+            matches!(&line.content, Content::Group(group)
+                if group.kind == GroupKind::HiddenTrees
+                    && group.project.as_deref() == Some("harbour"))
+        })
+        .expect("the open hidden tree keeps its group");
+    forest.select_line(group);
+    assert!(forest.apply(Action::ToggleFold));
+
+    assert_eq!(hidden_trees_group(&forest, "harbour").count, 1);
+    assert_eq!(lines_of(&forest, "hbr-open").len(), 1);
+    assert!(lines_of(&forest, "hbr-done").is_empty());
+}
+
+#[test]
+fn quiet_group_disappears_when_all_roots_are_filtered_as_completed() {
+    let completed = tree_of(
+        "harbour",
+        r#"[{"id":"hbr-done","title":"Completed channel","status":"closed"}]"#,
+    );
+    let forest = flatten_compact(gather(vec![completed], Vec::new(), Filter::LiveAgents));
+
+    assert!(forest.lines().iter().all(|line| {
+        !matches!(&line.content, Content::Group(group)
+            if group.kind == GroupKind::HiddenTrees
+                && group.project.as_deref() == Some("harbour"))
+    }));
+}
+
+#[test]
+fn quiet_group_disappears_when_its_only_root_is_manually_hidden() {
+    let mut forest = flatten(snapshot());
+    let group = forest
+        .lines()
+        .iter()
+        .position(|line| {
+            matches!(&line.content, Content::Group(group)
+                if group.kind == GroupKind::HiddenTrees
+                    && group.project.as_deref() == Some("harbour"))
+        })
+        .expect("harbour has one hidden root");
+    forest.select_line(group);
+    assert!(forest.apply(Action::ToggleFold));
+    let root = forest
+        .lines()
+        .iter()
+        .position(|line| line.bead().is_some_and(|key| key.id == "hbr-3"))
+        .expect("harbour's hidden root is drawn");
+    forest.select_line(root);
+
+    assert!(forest.apply(Action::HideRow));
+
+    assert!(forest.lines().iter().all(|line| {
+        !matches!(&line.content, Content::Group(group)
+            if group.kind == GroupKind::HiddenTrees
+                && group.project.as_deref() == Some("harbour"))
+    }));
+}
+
 /// What the group says of the trees it hides was settled when the filter
 /// hid them. A count that had to go back to `collected` for it would
 /// cost every press a walk over the whole forest, and a forest of

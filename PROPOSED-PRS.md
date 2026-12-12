@@ -15,6 +15,22 @@ verify opt-in activation on both toolchains before proposing upstream.
 
 ## Viewer workspace controls
 
+The follow-up keeps counted diagnostics and quiet-tree eligibility in the
+Viewer's presentation, without changing the underlying snapshot. Click
+selection and double-click rollback share the same row identity; keep the
+real event-loop and deterministic timing tests when extracting. The
+optional settings drawer is separable: it depends on the typed Viewer
+config, the existing live reload path, and a format-preserving TOML writer.
+Preserve unrelated config sections and sparse defaults, and check
+compatibility with upstream shortcuts, config discovery and themes before
+an upstream contribution.
+
+The workspace-details observation toggle depends on the Observer's
+`[[projects]].observe_omo` contract. It changes one existing project
+entry after confirmation, without configuring a producer or changing
+stored claim ownership. Retain the cancel/off/on PTY regression and agree
+on the default before extracting either side independently.
+
 Treat workspace focus, counted diagnostics and workspace details as
 presentation over the acquired snapshot. Keep project-qualified identity,
 leave global diagnostics at all-workspaces scope, and do not duplicate an

@@ -389,23 +389,45 @@ impl Forest {
         let ancestry = self.ancestry();
         let folded_over = self.folded_over();
         let out_of_focus = std::mem::take(&mut self.snapshot.out_of_focus);
-        if let Some(key) = self.cursor.as_ref().and_then(|handle| match handle {
-            Handle::Bead(place) => Some(place.key().clone()),
+        if !self.show_completed {
+            self.preserve_completed = None;
+        }
+        if let Some(place) = self.cursor.as_ref().and_then(|handle| match handle {
+            Handle::Bead(place) => Some(place),
             _ => None,
         }) {
+            let key = place.key();
             let closed = snapshot.collected.iter().any(|tree| {
                 tree.project == key.project
                     && tree
                         .beads
                         .iter()
-                        .any(|bead| bead.is(&key) && bead.status.is_closed())
+                        .any(|bead| bead.is(key) && bead.status.is_closed())
             });
             let was_unfinished = self
                 .snapshot
-                .node(&key)
+                .node(key)
                 .is_some_and(|bead| !bead.status.is_finished());
             if closed && was_unfinished {
-                self.preserve_completed = Some(key);
+                let preserve_selection = self.show_completed
+                    || snapshot.shared_tree(&place.tree).is_some_and(|tree| {
+                        let mut at = 0;
+                        let mut above = Vec::new();
+                        for step in &place.steps {
+                            let Some(link) = tree.children[at]
+                                .iter()
+                                .find(|link| tree.beads[link.bead].is(step))
+                            else {
+                                return false;
+                            };
+                            above.push(at);
+                            at = link.bead;
+                        }
+                        layout::descendant_unfinished(tree, at, &above)
+                    });
+                if preserve_selection {
+                    self.preserve_completed = Some(key.to_owned());
+                }
             }
         }
         // A collection carries the filter the command line asked for, which
@@ -1620,6 +1642,17 @@ impl Forest {
     /// last step opened before opening what this one needs. Reports whether
     /// the selection is on it now.
     fn step_to_place(&mut self, place: &Place) -> bool {
+        let completed_root = place.steps.is_empty()
+            && self.snapshot.filter == Filter::All
+            && !self.show_completed
+            && self
+                .snapshot
+                .node(place.key())
+                .is_some_and(|bead| bead.status.is_finished());
+        if completed_root {
+            self.preserve_completed = Some(place.key().clone());
+            self.lay_out();
+        }
         if !self.drawn(place) {
             return false;
         }
@@ -2205,6 +2238,20 @@ impl Forest {
                                     .preserve_completed
                                     .as_ref()
                                     .is_some_and(|key| bead.is(key)))
+                    })
+            });
+        }
+        if !self.reveal_hidden {
+            view.hidden_trees.retain(|hidden| {
+                let root = BeadKey {
+                    project: hidden.project.clone(),
+                    id: hidden.root.clone(),
+                };
+                self.hidden_rows.get(&HiddenKey::Bead(root.clone())) != Some(&true)
+                    || self.snapshot.shared_tree(&root).is_some_and(|tree| {
+                        tree.beads.iter().skip(1).any(|bead| {
+                            self.hidden_rows.get(&HiddenKey::Bead(bead.key())) == Some(&false)
+                        })
                     })
             });
         }

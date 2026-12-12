@@ -19,6 +19,7 @@ use crate::view::row::{Cell, Layout};
 
 mod fixtures;
 pub use fixtures::FixtureFilter;
+pub(crate) mod viewer_settings;
 mod views;
 pub use views::View;
 
@@ -913,6 +914,9 @@ pub struct Tui {
     /// program is reading mouse reports, so what arrives here is one report
     /// per detent whatever the reader set.
     pub wheel_notch_lines: usize,
+
+    /// Maximum gap between the two clicks of a double-click; zero disables it.
+    pub double_click_millis: u64,
 }
 
 /// What the reader's terminal is, in the one respect `bdi` can neither see
@@ -1000,6 +1004,7 @@ impl Default for Tui {
             unanswered_after_seconds: 30,
             tail_refresh_millis: 250,
             wheel_notch_lines: 3,
+            double_click_millis: 200,
         }
     }
 }
@@ -1155,7 +1160,10 @@ impl Config {
     }
 
     pub fn from_toml(s: &str) -> anyhow::Result<Self> {
-        let table: toml::Table = toml::from_str(s)?;
+        Self::from_table(toml::from_str(s)?, None)
+    }
+
+    pub(crate) fn from_table(table: toml::Table, discovered: Option<Self>) -> anyhow::Result<Self> {
         if table
             .get("roots")
             .and_then(|roots| roots.get("metadata_keys"))
@@ -1167,6 +1175,10 @@ impl Config {
             );
         }
         let mut cfg: Config = table.try_into()?;
+        if let Some(discovered) = discovered {
+            cfg.projects = discovered.projects;
+            cfg.named_without_git = discovered.named_without_git;
+        }
         for project in &mut cfg.projects {
             project.server = cfg.dolt.server_of(project)?;
         }

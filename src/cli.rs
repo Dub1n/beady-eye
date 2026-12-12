@@ -508,7 +508,12 @@ pub fn run() -> anyhow::Result<ExitCode> {
     // The file is read on the loop's own thread and what a re-read produces
     // goes behind the collector's seam — `drive::looked_at` is where that
     // split is decided and why.
-    let reload = read_from.map(|path| {
+    let missing = read_from.is_none();
+    let edit_path = read_from.or_else(|| {
+        std::env::var_os("HOME").map(|home| expand_tilde(DEFAULT_CONFIG, Some(PathBuf::from(home))))
+    });
+    let reload = edit_path.map(|path| {
+        let automatic = cli.config.is_none();
         let cwd = cwd.clone();
         let reading = Reading::asked_for(&cli);
         let roots = cli.beads.clone();
@@ -517,19 +522,16 @@ pub fn run() -> anyhow::Result<ExitCode> {
             CHECKED_EVERY,
             cfg.clone(),
             Box::new(move |text| {
-                config_for_this_run(
-                    text,
-                    &RealRunner,
-                    &Launch {
-                        cwd: &cwd,
-                        reading: reading.clone(),
-                        roots: &roots,
-                    },
-                    environment::trackers_kept_here().as_deref(),
-                )
+                let launch = Launch {
+                    cwd: &cwd,
+                    reading: reading.clone(),
+                    roots: &roots,
+                };
+                read_viewer_config(text, &RealRunner, &launch, automatic)
             }),
             Utc::now(),
         )
+        .with_initially_missing_file(missing)
     });
     let mut collection = crate::app::Collection::default();
     // Focused from the first collection, as the screen is.
@@ -1011,12 +1013,7 @@ fn config_for_wherever_bdi_was_run(
 ) -> anyhow::Result<Settled> {
     match std::fs::read_to_string(path) {
         Ok(text) => Ok(Settled {
-            config: config_for_this_run(
-                &text,
-                runner,
-                launch,
-                environment::trackers_kept_here().as_deref(),
-            )?,
+            config: read_viewer_config(&text, runner, launch, true)?,
             read_from: Some(path.to_path_buf()),
         }),
         Err(absent) if absent.kind() == ErrorKind::NotFound => {
@@ -1046,6 +1043,36 @@ fn config_for_wherever_bdi_was_run(
             Err(unreadable).with_context(|| format!("reading the config at {}", path.display()))
         }
     }
+}
+
+/// A preferences-only default file still discovers the tracker from the
+/// directory, just as a launch that has not saved any preferences yet does.
+fn read_viewer_config(
+    text: &str,
+    runner: &dyn Runner,
+    launch: &Launch<'_>,
+    automatic: bool,
+) -> anyhow::Result<Config> {
+    if automatic {
+        let table: toml::Table = toml::from_str(text)?;
+        if crate::config::viewer_settings::preferences_only(&table) {
+            let name = std::env::var(PROJECT_IN_THE_ENVIRONMENT).ok();
+            let discovered =
+                discovery::from_the_current_directory(runner, launch.cwd, name.as_deref())?;
+            let cfg = Config::from_table(table, Some(discovered))?;
+            let cfg = match &launch.reading {
+                Reading::Named(names) => cfg.scoped_to(names)?,
+                Reading::EveryProject | Reading::WhereBdiWasStarted => cfg,
+            };
+            return cfg.with_roots_named_on_the_command_line(launch.roots);
+        }
+    }
+    config_for_this_run(
+        text,
+        runner,
+        launch,
+        environment::trackers_kept_here().as_deref(),
+    )
 }
 
 /// `~` belongs to the shell, so a config path written with one is expanded

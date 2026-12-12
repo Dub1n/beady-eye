@@ -423,7 +423,7 @@ struct Laid {
 
 /// The window's own frame: the border, the column of margin inside it on
 /// either side, and the blank row over the head.
-fn window_block() -> Block<'static> {
+pub(crate) fn window_block() -> Block<'static> {
     Block::bordered().padding(Padding::new(MARGIN, MARGIN, BLANK_ROW, 0))
 }
 
@@ -523,7 +523,7 @@ pub fn drawn_at<'a>(
 ///
 /// The foot's height is asked of `key_rows` rather than counted here, so the
 /// row it stops above is the row the foot is actually drawn on.
-fn show_window(area: Rect) -> Rect {
+pub(crate) fn show_window(area: Rect) -> Rect {
     let width = offered(area.width);
     Rect {
         x: area.right() - width,
@@ -1212,7 +1212,10 @@ pub fn show_project(frame: &mut Frame, area: Rect, project: &ProjectLine, view: 
     if window.is_empty() {
         return;
     }
-    let mut rows = Vec::new();
+    let mut rows = vec![vec![Span::styled(
+        "m  Toggle live OmO observation",
+        palette::TITLE,
+    )]];
     if let Some(failure) = &project.failure {
         rows.extend(
             markdown::wrapped(&phrase::failed_project(failure), inner.width as usize)

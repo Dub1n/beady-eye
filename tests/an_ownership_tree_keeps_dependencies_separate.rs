@@ -85,9 +85,20 @@ fn graph_toggle_preserves_dependencies_and_space_and_control_space_have_distinct
     let repaint = app.resize(27, 80);
     let screen = app.answer_to(repaint, GIVING_UP);
     let lower = terminal::rows_drawn(&screen);
+    let divider = lower
+        .iter()
+        .position(|row| row.starts_with("────"))
+        .expect("a divider separates the forest from its preview");
     assert!(
-        !lower.iter().any(|row| row.contains("Gateway")),
+        lower[..divider]
+            .iter()
+            .any(|row| row.contains("Shared worker"))
+            && !lower[..divider].iter().any(|row| row.contains("Gateway")),
         "{lower:?}"
+    );
+    assert!(
+        lower[divider..].iter().any(|row| row.contains("Gateway")),
+        "the parent remains visible as dependency context: {lower:?}"
     );
     let up = app.send(b"\x7f");
     app.answer_to(up, GIVING_UP);
@@ -95,12 +106,16 @@ fn graph_toggle_preserves_dependencies_and_space_and_control_space_have_distinct
     let repaint = app.resize(26, 80);
     let screen = app.answer_to(repaint, GIVING_UP);
     let parent = terminal::rows_drawn(&screen);
+    let parent_tree: Vec<_> = parent
+        .iter()
+        .take_while(|row| !row.starts_with("────"))
+        .collect();
     assert!(
-        parent.iter().any(|row| row.contains("Gateway")),
+        parent_tree.iter().any(|row| row.contains("Gateway")),
         "{parent:?}"
     );
     assert!(
-        !parent.iter().any(|row| row.contains("Release")),
+        !parent_tree.iter().any(|row| row.contains("Release")),
         "Backspace reveals one level, not the entire forest: {parent:?}"
     );
     let details = app.send(b" ");
@@ -108,19 +123,19 @@ fn graph_toggle_preserves_dependencies_and_space_and_control_space_have_distinct
     let repaint = app.resize(27, 80);
     let screen = app.answer_to(repaint, GIVING_UP);
     assert!(terminal::window_over(&screen).is_some());
-    let home = app.send(b"H");
+    let home = app.send(b"\x1b[H");
     app.answer_to(home, GIVING_UP);
     let repaint = app.resize(26, 80);
     let screen = app.answer_to(repaint, GIVING_UP);
     assert!(
         terminal::window_over(&screen).is_none(),
-        "H leaves details for Home"
+        "Home leaves details"
     );
     assert!(
         terminal::rows_drawn(&screen)
             .iter()
             .any(|row| row.contains("Release")),
-        "H restores the default forest"
+        "Home restores the default forest"
     );
     app.send(b"q");
 }

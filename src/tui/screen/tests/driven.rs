@@ -105,6 +105,7 @@ impl Run {
             terminal: ManuallyDrop::new(
                 Terminal::new(TestBackend::new(COLS, self.rows)).expect("a test backend"),
             ),
+            settings: None,
             shown: Shown::of(
                 awaiting,
                 Box::new(panes.clone()),

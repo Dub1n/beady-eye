@@ -8,7 +8,7 @@
 use std::collections::BTreeSet;
 use std::io::{self, Stdout};
 use std::mem::ManuallyDrop;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Utc};
 use ratatui::backend::{Backend, CrosstermBackend};
@@ -38,10 +38,11 @@ use crate::view::tail::{self, Tail};
 use crate::view::{draw, Action, Edit, Freshness, Motion, Notch, Notice, Said, Typing};
 
 use super::clipboard;
-use super::drive::{Landed, Showing, View};
+use super::drive::{Event, Landed, SettingsEvent, Showing, View};
 use super::keys::{bead_key_rows, bindings, forest_key_rows};
 use super::leaving;
-use super::reload::Reloaded;
+use super::reload::{Reload, Reloaded};
+use super::settings::Settings;
 use crate::app::due_after;
 
 /// What the config settles about the drawing, as one value read from it in
@@ -64,6 +65,8 @@ pub(super) struct Drawing {
     /// How far one notch of the wheel moves the forest, and the bead window
     /// over it.
     notch: usize,
+    /// How long two clicks may be apart and still open details.
+    double_click: Duration,
     /// Which cells a bead's row draws, and in what order.
     layout: Layout,
     /// Where the tail cuts each agent's screen.
@@ -76,6 +79,7 @@ impl Drawing {
             tail_every: cfg.tui.tail_refresh(),
             background: cfg.theme.background,
             notch: cfg.tui.wheel_notch_lines,
+            double_click: Duration::from_millis(cfg.tui.double_click_millis),
             layout: cfg.row.clone(),
             crops: cfg.tail.clone(),
         }
@@ -236,15 +240,16 @@ enum ViewedLine {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum ClickedLine {
-    Bead(BeadKey),
+    Bead(crate::view::lines::Place),
     Project(String),
 }
 
 #[derive(Debug)]
 struct LastClick {
     line: ClickedLine,
-    at: std::time::Instant,
-    folded: Option<bool>,
+    at: Instant,
+    folded_before: Option<bool>,
+    folded_after: Option<bool>,
 }
 
 /// Where the band under the forest is with the read it is waiting on.
@@ -474,10 +479,14 @@ impl Shown {
             Reloaded::Fresh(written) => (false, self.draws_to(Drawing::to(written), now)),
             Reloaded::Broken => (true, false),
         };
+        if redrawn {
+            self.last_click = None;
+        }
         let said = self.standing.contains(&Notice::ConfigWouldNotReload);
         if said == broken {
             return redrawn;
         }
+        self.last_click = None;
         if broken {
             self.standing.push(Notice::ConfigWouldNotReload);
         } else {
@@ -603,6 +612,10 @@ impl Shown {
     /// than left on the last frame's, so a pointer is answered for the screen
     /// it pointed at whatever has been drawn since.
     fn clicked(&mut self, screen: Rect, row: u16) -> bool {
+        self.clicked_at(screen, row, Instant::now())
+    }
+
+    fn clicked_at(&mut self, screen: Rect, row: u16, now: Instant) -> bool {
         let bands = draw::regions_for_layout(
             screen,
             self.forest.lines().len(),
@@ -618,82 +631,78 @@ impl Shown {
                     crate::view::lines::Content::Project(project) => {
                         Some(ClickedLine::Project(project.project.clone()))
                     }
-                    _ => line.bead().cloned().map(ClickedLine::Bead),
+                    crate::view::lines::Content::Bead(_)
+                    | crate::view::lines::Content::Waiting(_) => {
+                        line.place.clone().map(ClickedLine::Bead)
+                    }
+                    crate::view::lines::Content::Unread(_)
+                    | crate::view::lines::Content::Absent(_)
+                    | crate::view::lines::Content::Elided { .. }
+                    | crate::view::lines::Content::Orphaned(_)
+                    | crate::view::lines::Content::Note(_)
+                    | crate::view::lines::Content::Group(_)
+                    | crate::view::lines::Content::Item(_)
+                    | crate::view::lines::Content::Scoped { .. }
+                    | crate::view::lines::Content::Section { .. } => None,
                 }?;
                 Some((target, line.folded))
             })
         });
-        let now = std::time::Instant::now();
-        if let Some((clicked, folded)) = clicked {
+        self.clicked_details = false;
+        if let Some((target, folded)) = clicked.as_ref() {
             let double = self.last_click.as_ref().is_some_and(|previous| {
-                previous.line == clicked
-                    && now.duration_since(previous.at) <= Duration::from_millis(400)
+                previous.line == *target
+                    && now
+                        .checked_duration_since(previous.at)
+                        .is_some_and(|elapsed| elapsed <= self.drawing.double_click)
+                    && previous.folded_after == *folded
             });
             if double {
-                let previous_fold = self.last_click.take().and_then(|previous| previous.folded);
+                let previous = self.last_click.take();
                 if let Some(at) = at {
                     self.select(at);
                 }
-                if matches!(&clicked, ClickedLine::Project(_))
-                    && previous_fold.is_some_and(|folded| {
-                        self.forest
-                            .lines()
-                            .get(self.forest.selected_line())
-                            .is_some_and(|line| line.folded != Some(folded))
-                    })
-                {
+                if previous.is_some_and(|previous| {
+                    previous.folded_before != previous.folded_after
+                        && previous.folded_after
+                            == at.and_then(|at| {
+                                self.forest.lines().get(at).and_then(|line| line.folded)
+                            })
+                }) {
                     self.apply(Action::ToggleFold);
                 }
-                if matches!(&clicked, ClickedLine::Bead(_) | ClickedLine::Project(_)) {
-                    self.clicked_details = true;
-                    return true;
-                }
-            } else {
-                self.last_click = Some(LastClick {
-                    line: clicked,
-                    at: now,
-                    folded,
-                });
+                self.clicked_details = true;
+                return true;
             }
-        } else {
-            self.last_click = None;
         }
-        let fold = at.and_then(|at| {
-            self.forest.lines().get(at).map(|line| {
-                (
-                    at,
-                    line.folded,
-                    matches!(
-                        line.content,
-                        crate::view::lines::Content::Project(_)
-                            | crate::view::lines::Content::Group(_)
-                    ),
-                    matches!(line.content, crate::view::lines::Content::Bead(_)),
-                )
-            })
-        });
-        match fold {
-            Some((at, Some(folded), true, _)) => {
+        self.last_click = None;
+        let folded_before = clicked.as_ref().and_then(|(_, folded)| *folded);
+        let fold = at.and_then(|at| self.forest.lines().get(at).map(|line| (at, line.folded)));
+        let changed = match fold {
+            Some((at, Some(_))) if at == self.forest.selected_line() => {
                 let selected = self.select(at);
-                let folded = self.apply(if !folded {
-                    Action::ExpandOrChild
-                } else {
-                    Action::ToggleFold
-                });
+                let folded = self.apply(Action::ToggleFold);
                 selected || folded
             }
-            Some((at, Some(_), false, true)) if at == self.forest.selected_line() => {
-                self.apply(Action::ToggleFold)
-            }
-            Some((at, _, _, _)) => self.select(at),
+            Some((at, _)) => self.select(at),
             // The tail is an echo of a pane and the key row is a legend.
             // Neither holds anything the selection could sit on, and a row
             // past the last line of the forest holds nothing at all.
             None => false,
+        };
+        if let (Some(at), Some((target, _))) = (at, clicked) {
+            self.last_click = Some(LastClick {
+                line: target,
+                at: now,
+                folded_before,
+                folded_after: self.forest.lines().get(at).and_then(|line| line.folded),
+            });
         }
+        changed
     }
 
     fn root_clicked(&mut self, screen: Rect, row: u16) -> bool {
+        self.last_click = None;
         let bands = draw::regions_for_layout(
             screen,
             self.forest.lines().len(),
@@ -714,13 +723,13 @@ impl Shown {
         {
             return false;
         }
-        self.last_click = None;
         self.clicked_details = false;
         self.select(at);
         self.apply(Action::RootSelected)
     }
 
     fn ctrl_clicked(&mut self, screen: Rect, row: u16) -> bool {
+        self.last_click = None;
         let shown = self;
         let bands = draw::regions_for_layout(
             screen,
@@ -742,7 +751,6 @@ impl Shown {
         let Some(key) = key else {
             return false;
         };
-        shown.last_click = None;
         // RootUp carries this identity through an ancestry read if needed.
         shown.forest.select_line(at);
         shown.forest.apply(Action::RootUp);
@@ -761,6 +769,7 @@ impl Shown {
     /// the reader pointed at it and arrived nowhere, and a ring left sitting
     /// on it would be a move they never asked for.
     fn clicked_bead(&mut self, screen: Rect, row: u16) -> Landed {
+        self.last_click = None;
         let mentioned = show::selected(&self.forest)
             .map(|node| show::mentioned(&self.forest, node))
             .unwrap_or_default();
@@ -820,6 +829,7 @@ impl Shown {
     /// leaves the selection where the last step put it, and Esc puts the
     /// forest back as it stood when the prompt went up.
     fn typing(&mut self, typing: Typing) -> bool {
+        self.last_click = None;
         let Some(prompt) = self.sought.as_mut() else {
             return false;
         };
@@ -861,6 +871,7 @@ impl Shown {
     /// The prompt is one line and no id has a control character in it, so
     /// the line break a copied line usually ends in is left out.
     fn pasted(&mut self, text: &str) -> bool {
+        self.last_click = None;
         let Some(prompt) = self.sought.as_mut() else {
             return false;
         };
@@ -927,6 +938,7 @@ impl Shown {
     }
 
     fn collected(&mut self, snapshot: Snapshot) {
+        self.last_click = None;
         // A refresh keeps the folds and the selection, so the cursor stays on
         // the bead the user put it on however the new snapshot has moved it.
         self.forest.refresh(snapshot);
@@ -939,6 +951,7 @@ impl Shown {
     }
 
     fn apply(&mut self, action: Action) -> bool {
+        self.last_click = None;
         // Asking for the selected bead's pane to be brought to the front
         // changes nothing on this screen, and a row with no pane is a no-op:
         // there is nothing to focus and nothing has gone wrong. What the
@@ -993,6 +1006,7 @@ impl Shown {
 
     /// Move the bead view, leaving the selection under it where it is.
     fn scroll(&mut self, motion: Motion) -> bool {
+        self.last_click = None;
         self.show.scroll(motion)
     }
 
@@ -1001,11 +1015,13 @@ impl Shown {
     /// asked to follow, for the same reason: nothing has moved that the tail
     /// is an echo of.
     fn scrolled(&mut self, notch: Notch) -> bool {
+        self.last_click = None;
         self.forest.scrolled(notch, self.drawing.notch)
     }
 
     /// And the bead view, by the same distance.
     fn scrolled_bead(&mut self, notch: Notch) -> bool {
+        self.last_click = None;
         self.show.scrolled(notch, self.drawing.notch)
     }
 
@@ -1172,6 +1188,7 @@ impl Shown {
 pub(super) struct Screen<B: PutBack = CrosstermBackend<Stdout>> {
     terminal: ManuallyDrop<Terminal<B>>,
     shown: Shown,
+    settings: Option<Settings>,
 }
 
 /// A backend `Screen` hands back as it found it when it is dropped.
@@ -1195,6 +1212,7 @@ impl Screen {
         // refuses is still put back by the `Drop` this now has.
         let screen = Self {
             terminal: ManuallyDrop::new(terminal),
+            settings: None,
             shown: Shown::of(
                 snapshot,
                 panes,
@@ -1441,6 +1459,29 @@ impl PutBack for CrosstermBackend<Stdout> {
 }
 
 impl<B: PutBack> View for Screen<B> {
+    fn settings_event(
+        &mut self,
+        event: &Event,
+        showing: Showing,
+        reload: Option<&mut Reload>,
+    ) -> SettingsEvent {
+        let workspace = match (showing, self.shown.selected_view()) {
+            (Showing::Bead, Some(ViewedLine::Project(project))) => Some(project),
+            _ => None,
+        };
+        let result = Settings::intercept(
+            &mut self.settings,
+            event,
+            showing,
+            workspace.as_deref(),
+            reload,
+        );
+        if matches!(result, SettingsEvent::Handled) {
+            self.shown.last_click = None;
+        }
+        result
+    }
+
     fn collected(&mut self, snapshot: Snapshot) {
         self.shown.collected(snapshot);
     }
@@ -1474,10 +1515,16 @@ impl<B: PutBack> View for Screen<B> {
     }
 
     fn pressed(&mut self) -> bool {
+        self.shown.last_click = None;
+        self.shown.pressed()
+    }
+
+    fn pointer_pressed(&mut self) -> bool {
         self.shown.pressed()
     }
 
     fn keep_what_is_open(&mut self) {
+        self.shown.last_click = None;
         self.shown.forest.keep_what_is_open();
     }
 
@@ -1507,6 +1554,9 @@ impl<B: PutBack> View for Screen<B> {
             Motion::PreviousRow => offset.saturating_sub(1),
             _ => *offset,
         };
+        if was != *offset {
+            self.shown.last_click = None;
+        }
         was != *offset
     }
 
@@ -1531,14 +1581,17 @@ impl<B: PutBack> View for Screen<B> {
     }
 
     fn follow(&mut self) -> bool {
+        self.shown.last_click = None;
         self.shown.follow_related()
     }
 
     fn retrace(&mut self) -> bool {
+        self.shown.last_click = None;
         self.shown.retrace()
     }
 
     fn clicked(&mut self, row: u16) -> bool {
+        self.shown.forest.keep_what_is_open();
         let screen = self.terminal.get_frame().area();
         self.shown.clicked(screen, row)
     }
@@ -1604,6 +1657,7 @@ impl<B: PutBack> View for Screen<B> {
             tail,
             background: drawing.background,
         };
+        let settings = &mut self.settings;
         self.terminal.draw(|frame| {
             *room = paint(
                 frame,
@@ -1616,7 +1670,10 @@ impl<B: PutBack> View for Screen<B> {
                 collecting,
                 lapsed,
                 now,
-            )
+            );
+            if let Some(settings) = settings {
+                settings.draw(frame);
+            }
         })?;
         Ok(())
     }
@@ -1854,6 +1911,7 @@ mod tests {
                 "  g         move to the first row",
                 "  End, G    move to the last row",
                 "  Mouse     double-click: details; Alt+click: root; Ctrl+click: parent",
+                "  ,         open or discard Viewer settings",
                 "  Enter     while searching, stay on the bead the search has gone to",
                 "  Esc       while searching, stop and put the forest back",
                 "  Left      while searching, move back one character",
@@ -2438,6 +2496,7 @@ mod tests {
             tail_every: EVERY,
             background: Background::Dark,
             notch: A_NOTCH,
+            double_click: Duration::from_millis(200),
             layout: Layout::legacy(),
             crops: config::Tail::default(),
         }
@@ -4238,6 +4297,7 @@ mod tests {
                 Terminal::new(TestBackend::new(60, 12)).expect("a test backend"),
             ),
             shown,
+            settings: None,
         };
         let dark = the_bands_sentence_style(&mut screen);
         assert!(

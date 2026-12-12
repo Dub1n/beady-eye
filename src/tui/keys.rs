@@ -459,6 +459,12 @@ pub(super) fn typing(key: KeyEvent) -> Option<Typing> {
 ///
 /// The prompt's own keys come last. Every one of them is a key a reader
 /// already presses at a shell prompt, so they are the most guessable of all.
+pub(super) const SETTINGS_KEY: KeyCode = KeyCode::Char(',');
+
+pub(super) fn opens_settings(key: KeyEvent) -> bool {
+    key.code == SETTINGS_KEY && key.modifiers.is_empty()
+}
+
 pub(super) fn bindings() -> Vec<(String, &'static str)> {
     let mut rows: Vec<_> = BINDINGS
         .iter()
@@ -466,6 +472,10 @@ pub(super) fn bindings() -> Vec<(String, &'static str)> {
         .chain(AT_THE_PROMPT.iter().map(|row| (row.keys, row.does)))
         .map(|(keys, does)| (named(keys), does))
         .collect();
+    rows.insert(
+        BINDINGS.len(),
+        (",".into(), "open or discard Viewer settings"),
+    );
     rows.insert(
         BINDINGS.len(),
         (
