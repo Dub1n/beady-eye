@@ -49,6 +49,14 @@ native completion or passing check alone does not release a dependency.
 A closed gate contributes its bound terminal fact, distinct from accepted
 ordinary work. See [work integration](work-integration.md) and [Enforcer](ENFORCER.md).
 
+Guarded preparation records the claiming session in the same update as the
+attempt's assignee. The Viewer can identify that owner from a matching current
+attempt as soon as the project is configured, without an `[omo.<project>]`
+section or Observer. Creation is not a claim. A worker or pane is linked only
+with separate matching evidence; neither ownership nor a busy pane proves
+execution. Configure the [optional OmO sources](OMO.md) if you also need live
+worker evidence that Herdr cannot report on its own.
+
 The read-only work-record diagnostic (`tools/work-record-diagnostic.py`) takes
 exported rows on stdin, explicit project scope and optional referenced task
 files. It bounds input and reports stale, missing, duplicate and mismatched
@@ -56,6 +64,9 @@ records per worker; an unpinned native child is not an assignment. Its
 identifier-bearing output is private. An audit does not repair or reclaim work.
 
 ## Open work
+
+- [x] Show the recorded owner of a current guarded claim independently of
+  Observer configuration, worker execution, and pane availability.
 
 - [x] Add explicit guarded ordinary cancellation and supersession. Preserve
   attempt history and use normal Beads closure without acceptance proof.

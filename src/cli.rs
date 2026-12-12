@@ -1809,6 +1809,7 @@ detached
             prefix: None,
             poll,
             events_journal: false,
+            observe_omo: true,
             serve: None,
             badges: Vec::new(),
             worktrees: Vec::new(),

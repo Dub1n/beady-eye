@@ -621,6 +621,16 @@ pub fn cells(
                 } else {
                     coordinator
                 }
+            } else if node.agent.is_none()
+                && a.worker_type.as_deref() == Some("direct")
+                && a.state == crate::collect::omo::ActivityState::Unknown
+                && a.coordinator_model.is_none()
+                && !a.outdated
+            {
+                a.coordinator
+                    .as_ref()
+                    .map(|id| format!("owner {}", id.chars().take(8).collect::<String>()))
+                    .or_else(|| a.owner_label())
             } else {
                 a.owner_label()
             }

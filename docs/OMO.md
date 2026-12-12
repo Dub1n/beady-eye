@@ -14,6 +14,17 @@ must resolve the same trusted executable/project/store. A change to an
 immutable package pin affects newly loaded sessions, not already loaded
 extensions. Qualify the exact runtime and route against a disposable project.
 
+For a configured local workspace, the Viewer automatically reads an exact
+registered OmO task store when it recognizes the workspace and store layout.
+Set `observe_omo = false` in the workspace's `[[projects]]` entry to turn
+off both discovered and explicitly configured OmO sources. Stored Beads
+claim ownership and ordinary Herdr pane reads are unaffected.
+
+An explicit `[omo.<project>]` section replaces discovery for that workspace.
+Use it for nonstandard sources or an installed Observer producer. Discovery
+does not install an extension or authenticate to a live host. A task record
+can corroborate a worker identity but is not a live execution baseline.
+
 Example Viewer settings for an invented project already configured as `arkham`:
 
 ```toml

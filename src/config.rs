@@ -146,6 +146,9 @@ impl Scope {
 #[serde(deny_unknown_fields)]
 pub struct Project {
     pub name: String,
+    /// Read project-scoped OmO evidence when a supported source is available.
+    #[serde(default = "observe_omo_default")]
+    pub observe_omo: bool,
     /// The project's checkout, which bd finds its tracker from. A project on
     /// a server names a `database` instead, and this is then the directory
     /// `bdi` keeps for that database, which [`Config::keeping_trackers_in`]
@@ -222,6 +225,10 @@ pub struct Project {
     /// nothing written by hand can outrank what git says.
     #[serde(skip)]
     pub worktrees: Vec<PathBuf>,
+}
+
+fn observe_omo_default() -> bool {
+    true
 }
 
 /// How a project is kept current: by its own poll, by a producer on the
@@ -1660,6 +1667,7 @@ path = "/home/user/dev/kadath"
                     prefix: None,
                     poll: Default::default(),
                     events_journal: false,
+                    observe_omo: true,
                     serve: None,
                     badges: Vec::new(),
                     worktrees: Vec::new(),
@@ -1677,6 +1685,7 @@ path = "/home/user/dev/kadath"
                     prefix: Some("kad".to_string()),
                     poll: Default::default(),
                     events_journal: true,
+                    observe_omo: true,
                     serve: Some("127.0.0.1:8742".parse().unwrap()),
                     badges: vec![Badge {
                         when: Default::default(),
@@ -2017,6 +2026,7 @@ title = ["title", "badge.metadata.jira", "badges"]
             prefix: None,
             poll: Default::default(),
             events_journal: false,
+            observe_omo: true,
             serve: None,
             badges,
             worktrees: Vec::new(),

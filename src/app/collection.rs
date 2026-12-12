@@ -154,6 +154,7 @@ fn placed(pane: Pane) -> Pane {
 
 struct ActivityReader {
     project: Project,
+    discovered: bool,
     root: Option<std::path::PathBuf>,
     configured: OmoConfig,
     effective: OmoConfig,
@@ -761,18 +762,34 @@ impl Collection {
         // Base tracker and pane collection do not use the work integration.
         let policies: BTreeMap<_, _> = cfg
             .read()
+            .filter(|project| project.observe_omo)
             .filter_map(|project| {
                 let config = cfg.omo.get(&project.name)?;
                 let policy = WorkPolicy::inspect(config, project, &cfg.projects)?;
                 Some((project.name.as_str(), policy))
             })
             .collect();
+        let discovered: BTreeMap<_, _> = cfg
+            .read()
+            .filter(|project| !cfg.omo.contains_key(&project.name))
+            .filter_map(|project| {
+                Some((
+                    project.name.as_str(),
+                    crate::collect::omo::discover(project)?,
+                ))
+            })
+            .collect();
+        let configured_for = |project: &str| {
+            cfg.projects
+                .iter()
+                .find(|entry| entry.name == project && entry.observe_omo)?;
+            cfg.omo.get(project).or_else(|| discovered.get(project))
+        };
         let readable = |project: &str| match policies.get(project) {
             Some(policy) => policy.reader_config(),
-            None => cfg
-                .omo
-                .get(project)
-                .filter(|config| config.work_policy_executable.is_none()),
+            None => {
+                configured_for(project).filter(|config| config.work_policy_executable.is_none())
+            }
         };
         let mut native_panes = panes.to_vec();
         for pane in &mut native_panes {
@@ -874,7 +891,8 @@ impl Collection {
             let policy = policies.get(name.as_str());
             !matches!(policy, Some(WorkPolicy::Denied(_)))
                 && projects.get(name.as_str()).copied() == Some(&entry.project)
-                && cfg.omo.get(name) == Some(&entry.configured)
+                && configured_for(name) == Some(&entry.configured)
+                && entry.discovered == discovered.contains_key(name.as_str())
                 && policy.and_then(WorkPolicy::root) == entry.root.as_deref()
                 && (!matches!(policy, Some(WorkPolicy::Unavailable { .. }))
                     || entry
@@ -885,13 +903,17 @@ impl Collection {
         });
         for (project, work) in &answered {
             let (Some(configured), Some(&identity)) =
-                (cfg.omo.get(*project), projects.get(project))
+                (configured_for(project), projects.get(project))
             else {
                 continue;
             };
             let inputs: Vec<_> = work
                 .beads
                 .iter()
+                .filter(|bead| {
+                    !discovered.contains_key(project)
+                        || crate::collect::omo::stored_claim(project, bead).is_some()
+                })
                 .map(|bead| {
                     let mut input = crate::collect::omo::BeadInput::from_bead(*project, bead);
                     if configured.observation_directory.is_some()
@@ -931,12 +953,17 @@ impl Collection {
                     .entry(project.to_string())
                     .or_insert_with(|| ActivityReader {
                         project: identity.clone(),
+                        discovered: discovered.contains_key(project),
                         root: policy
                             .and_then(WorkPolicy::root)
                             .map(std::path::Path::to_owned),
                         configured: configured.clone(),
                         effective: effective.clone(),
-                        reader: Reader::new(effective.clone()),
+                        reader: if discovered.contains_key(project) {
+                            Reader::discovered(effective.clone())
+                        } else {
+                            Reader::new(effective.clone())
+                        },
                     })
                     .reader
                     .collect(&inputs)
@@ -955,6 +982,28 @@ impl Collection {
             activities.extend(batch.activities);
         }
         drop(readers);
+
+        let mut stored_owners = BTreeSet::new();
+        let mut stored_only = Vec::new();
+        for (project, work) in &answered {
+            for bead in &work.beads {
+                if let Some(claim) = crate::collect::omo::stored_claim(project, bead) {
+                    let key = (project.to_string(), bead.id.clone());
+                    stored_owners.insert(key.clone());
+                    if cfg.omo.contains_key(*project)
+                        || projects
+                            .get(project)
+                            .is_some_and(|entry| !entry.observe_omo)
+                    {
+                        // A tracker fact does not override an explicit
+                        // runtime policy or take the place of its evidence.
+                        stored_only.push((key, claim));
+                    } else {
+                        activities.entry(key).or_insert(claim);
+                    }
+                }
+            }
+        }
         let changes = super::audit::recent_changes();
         if !changes.is_empty() {
             for (project, work) in &answered {
@@ -994,6 +1043,21 @@ impl Collection {
             })
             .collect();
         join::connect_activity(&mut joined, &mut activities, &native_rows, panes, cfg);
+        for (key, mut claim) in stored_only {
+            activities
+                .entry(key)
+                .and_modify(|activity| {
+                    if activity.attempt_id.is_none()
+                        && activity.state == crate::collect::omo::ActivityState::Unknown
+                    {
+                        activity.attempt_id = claim.attempt_id.take();
+                        activity.coordinator = claim.coordinator.take();
+                        activity.worker_type = claim.worker_type.take();
+                        activity.evidence.append(&mut claim.evidence);
+                    }
+                })
+                .or_insert(claim);
+        }
         {
             let mut history = self
                 .activity_history
@@ -1092,7 +1156,9 @@ impl Collection {
                         // Native workers intentionally need no separate pane.
                         // Preserve concrete join conflicts, but a missing pane
                         // alone is not an orphan claim in this integration.
-                        if readable(&bead.project).is_some() {
+                        if readable(&bead.project).is_some()
+                            || stored_owners.contains(&(bead.project.clone(), bead.id.clone()))
+                        {
                             bead.anomalies.retain(|anomaly| {
                                 !matches!(
                                     anomaly,
@@ -1550,6 +1616,69 @@ mod tests {
     use std::path::{Path, PathBuf};
     use std::sync::{Arc, Condvar, Mutex};
     use std::time::Duration;
+
+    #[test]
+    fn stored_claims_identify_owners_without_runtime_integration() {
+        let trackers = dunwich_with(dunwich_holding(
+            r#"[
+              {"id":"dun-7","title":"raise the mast","status":"in_progress",
+               "created_by":"creator","assignee":"omo:attempt-1",
+               "metadata":{"qrclipWork":{"version":1,"attempt":{"id":"attempt-1","coordinator":"owner-one","mode":"direct"}}}},
+              {"id":"dun-7.1","title":"fit the beam","status":"in_progress",
+               "assignee":"another-owner",
+               "metadata":{"qrclipWork":{"version":1,"attempt":{"id":"attempt-1","coordinator":"owner-one","mode":"direct"}}}}
+            ]"#,
+        ));
+        for (identified, observe_omo) in [(false, true), (true, true), (true, false)] {
+            let mut seat = pane("w:p1", DUNWICH, PaneStatus::Working);
+            seat.agent = Some("pi".into());
+            if identified {
+                seat.agent_session = Some(crate::model::types::AgentSession {
+                    agent: "pi".into(),
+                    kind: "id".into(),
+                    source: "invented".into(),
+                    value: "owner-one".into(),
+                });
+            }
+            let mut config = one_project();
+            config.projects[0].observe_omo = observe_omo;
+            let snap = run(
+                &config,
+                &Provider::holding(vec![seat]),
+                &trackers,
+                Filter::All,
+                now(),
+            );
+            let nodes: BTreeMap<_, _> = snap
+                .trees
+                .iter()
+                .flat_map(|tree| &tree.beads)
+                .map(|node| (node.id.as_str(), node))
+                .collect();
+            let owned = nodes["dun-7"];
+            assert_eq!(owned.created_by.as_deref(), Some("creator"));
+            assert_eq!(
+                owned.activity.as_ref().unwrap().coordinator.as_deref(),
+                Some("owner-one")
+            );
+            assert!(owned.assigned());
+            let linked = identified && observe_omo;
+            assert_eq!(owned.agent.is_some(), linked);
+            assert_eq!(owned.agent_live(), linked);
+            if !linked {
+                let row = crate::view::row::cells(owned, None, None, None);
+                assert_eq!(row.activity_model.as_deref(), Some("owner owner-on"));
+                assert!(row.live_agent_state.is_none());
+            }
+            assert_eq!(
+                owned.execution_state(),
+                crate::collect::omo::ExecutionState::Unknown
+            );
+            assert_eq!(snap.unattributed.len(), usize::from(!linked));
+            assert_eq!(orphaned(&snap), ["dun-7.1"]);
+            assert!(nodes["dun-7.1"].activity.is_none());
+        }
+    }
 
     #[test]
     fn work_policy_gates_native_activity_on_each_snapshot_without_dropping_dependencies() {

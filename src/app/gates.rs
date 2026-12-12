@@ -933,6 +933,7 @@ mod tests {
             prefix: None,
             poll: Default::default(),
             events_journal: false,
+            observe_omo: true,
             serve: None,
             badges: Vec::new(),
             worktrees: Vec::new(),

@@ -1,5 +1,8 @@
 # Observer
 
+- [x] Discover the default local OmO task store for configured workspaces,
+  with a per-workspace opt-out and no automatic Observer installation.
+
 The **Observer** is the observation limb, not a scheduler or proof writer.
 Three similarly named surfaces have different sources and outputs:
 

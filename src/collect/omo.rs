@@ -14,7 +14,11 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
+mod claim;
+mod discovery;
 pub mod history;
+pub(crate) use claim::stored_claim;
+pub(crate) use discovery::discover;
 mod observation;
 mod released;
 mod retention;
@@ -364,6 +368,7 @@ type StreamKey = (String, String, String, String, String);
 /// in the batch are read only once. Cache lifetime is the Reader lifetime.
 pub struct Reader {
     config: OmoConfig,
+    discovered: bool,
     observations: observation::Observations,
     records: BTreeMap<String, CachedRecord>,
     sessions: sessions::Sessions,
@@ -514,6 +519,7 @@ impl Reader {
     pub fn new(config: OmoConfig) -> Self {
         Self {
             config,
+            discovered: false,
             observations: Default::default(),
             records: BTreeMap::new(),
             sessions: sessions::Sessions::default(),
@@ -521,6 +527,13 @@ impl Reader {
             stream_eligible: Default::default(),
             attribution: Default::default(),
             attribution_conflicts: Default::default(),
+        }
+    }
+
+    pub(crate) fn discovered(config: OmoConfig) -> Self {
+        Self {
+            discovered: true,
+            ..Self::new(config)
         }
     }
 
@@ -874,10 +887,7 @@ impl Reader {
         // The prospective source requires a verified admission. Do not leak
         // an early receipt hint into its session fallback or live-pane join.
         // The legacy reader retains its explicit receipt-owned log identity.
-        result.child_session = self
-            .config
-            .observation_directory
-            .is_none()
+        result.child_session = (self.config.observation_directory.is_none() && !self.discovered)
             .then(|| receipt_session.clone())
             .flatten();
         let Some(task_id) = task_id else {
@@ -1221,6 +1231,13 @@ impl Reader {
             result
                 .evidence
                 .push("running task record is stale; file time is not a heartbeat".into());
+        }
+        if self.discovered && result.state == ActivityState::Working {
+            result.state = ActivityState::Unknown;
+            result.evidence.push(
+                "Discovered task record identifies the worker, not a live execution baseline"
+                    .into(),
+            );
         }
         if input
             .bead_status

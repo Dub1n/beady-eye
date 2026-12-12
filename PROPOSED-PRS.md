@@ -1466,3 +1466,21 @@ assignee field and proposal 16's separation of assignment, execution and
 acceptance. Real Beads reproduction is reported by the coordinator; local Rust
 checks and Nix contribution checks remain pending, as do upstream reproduction,
 independent review and the shared contribution gate.
+
+Guarded ownership can also be read without optional OmO runtime sources.
+The fork checks the current assignee against the guarded attempt before
+showing its recorded coordinator. It does not infer ownership from the
+creator, nor execution from ownership. The regression covers an ordinary
+workspace configuration with and without an exact pane identity and rejects
+stale or mismatched attempts. No writer or tracker schema migration is needed.
+Any extraction needs an agreed metadata contract; upstream validation and
+the shared contribution gate still apply.
+
+The fork discovers the registered native OmO task store for local workspaces
+by default. An explicit source takes precedence; `observe_omo = false`
+disables both, while preserving tracker-stored ownership. Extraction depends
+on the versioned native registry and workspace-key layout. Terminal tests
+cover default discovery, opt-out, explicit override and stale or unrelated
+records. Discovering a task does not establish live execution or install an
+Observer producer; qualify native layouts independently before broadening
+support upstream.

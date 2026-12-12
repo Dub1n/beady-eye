@@ -177,6 +177,128 @@ fn stored_assignee_is_assigned_without_runtime_evidence() {
 }
 
 #[test]
+fn guarded_claim_shows_its_owner_in_an_ordinary_workspace() {
+    let home = a_home_naming_one_project_settled(
+        "guarded-claim-owner",
+        "[row]\ncompact=true\nshow_ids=false\nascii=true\n",
+    );
+    let tracker = ShimmedTracker::beside(&home);
+    tracker.holds(
+        r#"[{"id":"ark-claim","title":"Inventory the lamps","status":"in_progress",
+        "priority":2,"issue_type":"task","created_by":"creator-one","assignee":"omo:attempt-one",
+        "metadata":{"qrclipWork":{"version":1,"attempt":{"id":"attempt-one","mode":"direct",
+        "coordinator":"claiming-session"}}}}]"#,
+    );
+    let mut bdi = Driven::bdi_with_arguments(25, 100, home, &["--all"], &tracker.environment());
+    bdi.read_until(b"owner claiming", GIVING_UP);
+    let repaint = bdi.resize(26, 100);
+    let screen = bdi.answer_to(repaint, GIVING_UP);
+    let rows = terminal::rows_drawn(&screen);
+    let row = rows
+        .iter()
+        .find(|row| row.contains("Inventory the lamps"))
+        .expect("claimed bead row is visible");
+    assert!(row.contains("owner claiming"), "{row}");
+    assert!(!row.contains("no live pane"), "{row}");
+}
+
+#[test]
+fn registered_local_worker_is_discovered_by_default_and_can_be_disabled() {
+    use serde_json::json;
+    use sha2::{Digest, Sha256};
+    use std::fs;
+
+    let home = a_home_naming_one_project_settled("default-native-store", "");
+    let workspace = home.canonicalize().unwrap();
+    let root = home.join("fixture-agent");
+    let hash: String = Sha256::digest(workspace.to_str().unwrap().as_bytes())[..6]
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    let store = root
+        .join("projects")
+        .join(format!(
+            "{}-{hash}",
+            workspace.file_name().unwrap().to_str().unwrap()
+        ))
+        .join("senpi-task");
+    fs::create_dir_all(store.join("tasks")).unwrap();
+    fs::create_dir_all(root.join("rpc")).unwrap();
+    let index = root.join("rpc/task-stores.json");
+    let registration = json!({"version":1,"stores":{(store.to_str().unwrap()):{}}});
+    fs::write(&index, registration.to_string()).unwrap();
+    fs::write(
+        store.join("tasks/st_lamps.json"),
+        json!({
+            "task_id":"st_lamps","status":"running","parent_session_id":"coordinator-one",
+            "child_session_id":"worker-one","name":"lamplighter",
+            "updated_at":chrono::Utc::now().to_rfc3339()
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let tracker = ShimmedTracker::beside(&home);
+    let mut bead = json!([{
+        "id":"ark-lamps","title":"Inventory lamps","status":"in_progress",
+        "priority":2,"issue_type":"task","assignee":"omo:attempt-one",
+        "metadata":{
+            "qrclipWork":{"version":1,"attempt":{"id":"attempt-one","mode":"delegate",
+                "coordinator":"coordinator-one"}},
+            "qrclipDispatch":{"attemptId":"attempt-one","taskId":"st_lamps",
+                "childSession":"worker-one"}
+        }
+    }]);
+    tracker.holds(&bead.to_string());
+    let snapshot = || {
+        let output = terminal::bdi_on_pipes(&home)
+            .args(["--all", "--json"])
+            .envs(tracker.environment())
+            .env("OMO_AGENT_DIR", &root)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{:?}", output.stderr);
+        let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        json["trees"][0]["nodes"][0].clone()
+    };
+    let automatic = snapshot();
+    assert_eq!(automatic["activity"]["child_session"], "worker-one");
+    assert_eq!(automatic["execution"], "unknown");
+
+    bead[0]["metadata"]["qrclipDispatch"]["attemptId"] = json!("attempt-old");
+    tracker.holds(&bead.to_string());
+    assert!(snapshot()["activity"]["child_session"].is_null());
+    bead[0]["metadata"]["qrclipDispatch"]["attemptId"] = json!("attempt-one");
+    tracker.holds(&bead.to_string());
+    fs::write(
+        &index,
+        json!({"version":1,"stores":{"/other/projects/arkham/senpi-task":{}}}).to_string(),
+    )
+    .unwrap();
+    assert!(snapshot()["activity"]["child_session"].is_null());
+    fs::write(&index, registration.to_string()).unwrap();
+
+    let config_path = home.join(".config/beady-eye/config.toml");
+    let config = fs::read_to_string(&config_path).unwrap();
+    let opted_out = config.replacen("[[projects]]", "[[projects]]\nobserve_omo=false", 1);
+    fs::write(&config_path, opted_out).unwrap();
+    let disabled = snapshot();
+    assert!(disabled["activity"]["child_session"].is_null());
+    assert_eq!(disabled["activity"]["coordinator"], "coordinator-one");
+
+    fs::create_dir_all(home.join("explicit-tasks")).unwrap();
+    fs::write(
+        &config_path,
+        format!(
+            "{config}\n[omo.arkham]\ntask_directory={:?}\n",
+            home.join("explicit-tasks")
+        ),
+    )
+    .unwrap();
+    let explicit = snapshot();
+    assert_ne!(explicit["activity"]["worker_name"], "lamplighter");
+}
+
+#[test]
 fn compact_native_worker_nickname_is_optional_and_does_not_label_an_aggregate() {
     use serde_json::json;
     use std::fs;
