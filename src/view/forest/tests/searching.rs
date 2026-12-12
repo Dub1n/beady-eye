@@ -1234,7 +1234,16 @@ fn status_prefixes_are_or_and_title_is_and_without_changing_ordinary_text_search
             Status::Open,
             vec![("[ ]", true), ("[ ] gateway", true), ("[ ] release", false)],
         ),
-        (Status::Closed, vec![("x", true), ("?~", false)]),
+        (
+            Status::Closed,
+            vec![
+                ("x", true),
+                ("X", true),
+                ("X gateway", true),
+                ("X release", false),
+                ("?~", false),
+            ],
+        ),
         (Status::Hooked, vec![("<", true), ("< gateway", true)]),
     ] {
         bead.status = status;
@@ -1274,4 +1283,19 @@ fn uppercase_status_queries_survive_the_jump_search_parser() {
     ));
     assert!(matches!(forest.seek_here("P"), Landed::On { .. }));
     assert!(matches!(forest.seek_here("P planning"), Landed::On { .. }));
+}
+
+#[test]
+fn uppercase_closed_status_search_reveals_a_completed_all_root() {
+    let closed = r#"[{"id":"hbr-99","title":"Invented closed record","status":"closed",
+                      "closed_at":"2026-08-28T09:00:00Z"}]"#;
+    let source = gather(vec![tree_of("harbour", closed)], Vec::new(), Filter::All);
+    let mut forest = flatten_compact(source.clone());
+    assert!(!drawn_here(&forest, "Invented closed record"));
+
+    assert_eq!(forest.seek_here("X"), went_to("harbour", "hbr-99", 1, 1));
+    assert!(drawn_here(&forest, "Invented closed record"));
+
+    forest.refresh(source);
+    assert!(!drawn_here(&forest, "Invented closed record"));
 }

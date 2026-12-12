@@ -29,6 +29,7 @@ mod keys;
 mod leaving;
 mod reload;
 mod screen;
+mod settings;
 mod wire;
 
 pub(crate) use reload::{Reload, CHECKED_EVERY};
@@ -76,9 +77,8 @@ use wire::wire;
 /// after the provider answers before asking for the selected pane again.
 ///
 /// `arms` is asked for the projects that poll, here and again whenever the
-/// reader writes a config, and `reload` is the config file to look at as the
-/// run goes on, where the run read one — a run that found no file has
-/// nothing to look at and passes nothing.
+/// reader writes a config, and `reload` tracks the active settings file
+/// as the run goes on, including a default file first saved by the drawer.
 ///
 /// The screen opens on the projects the config names, before any of them has
 /// been read, and every collection — the first one included — runs on a

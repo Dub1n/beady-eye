@@ -408,10 +408,8 @@ pub(super) fn fitted(
         _ => true,
     };
     let prefix = if hide && under_project {
-        if matches!(&line.content, Content::Group(group) if group.kind == lines::GroupKind::HiddenTrees)
-            && line.depth == 1
-        {
-            lines::marker_with(line.folded.unwrap_or(true), layout.ascii).to_string()
+        if matches!(&line.content, Content::Group(_)) && line.depth == 1 {
+            String::new()
         } else {
             line.prefix
                 .chars()
@@ -423,20 +421,6 @@ pub(super) fn fitted(
     };
     let prefix = if layout.compact && matches!(&line.content, Content::Project(_)) {
         format!(" {prefix}")
-    } else if layout.compact
-        && matches!(&line.content, Content::Group(group) if group.kind == lines::GroupKind::HiddenTrees)
-    {
-        if let Some(at) = prefix.find(['▸', '▾', '>', 'v']) {
-            let arrow = prefix[at..].chars().next().unwrap_or_default();
-            let after = &prefix[at + arrow.len_utf8()..];
-            format!(
-                "{} {arrow}{}",
-                &prefix[..at],
-                after.strip_prefix(' ').unwrap_or(after)
-            )
-        } else {
-            prefix
-        }
     } else {
         prefix
     };
@@ -460,12 +444,23 @@ pub(super) fn fitted(
             sentence(&prefix, said, style)
         }
         Content::Group(group) => {
-            let prefix = if group.kind == lines::GroupKind::HiddenTrees {
-                prefix
-            } else if line.depth == 0 || (layout.compact && line.depth == 1) {
+            let prefix = if line.depth == 0
+                || (layout.compact
+                    && line.depth == 1
+                    && group.kind != lines::GroupKind::HiddenTrees)
+            {
                 String::new()
+            } else if line.folded == Some(false) {
+                // The layout keeps its elbow fold for structural sketches;
+                // a rendered group puts its arrow after the status mark.
+                let arm = match (layout.indent, layout.ascii) {
+                    (0..=2, _) => " ",
+                    (_, true) => "-",
+                    (_, false) => "─",
+                };
+                prefix.replace(['▸', '>'], arm)
             } else {
-                prefix.replace(['▾', '▸', '>'], " ")
+                prefix
             };
             group_line(&prefix, group, line.folded, layout.ascii)
         }
@@ -1273,7 +1268,7 @@ mod tests {
             [
                 "▾ summit-works  ⚠ 30s ago                                                    ",
                 "  ├── ⚠ smt-4kd3p  the tracker did not answer                                ",
-                "  └── (1)▾ unclaimed pane                                                    ",
+                "  └── (!)▾ 1 unclaimed pane                                                  ",
                 "      └── ◍ wCM:p9 working  /tmp/bdi-ground/summit-works                     ",
             ]
         );
@@ -1636,21 +1631,27 @@ mod compact_controls {
                             if kind == GroupKind::Unattributed {
                                 assert!(
                                     text.starts_with(&format!(
-                                        "(3){}unclaimed panes",
+                                        "(!){}3 unclaimed panes",
                                         lines::marker_with(open, ascii)
                                     )),
                                     "{mode:?}: {text}"
                                 );
-                            } else if hidden {
-                                assert!(
-                                    text.starts_with(&format!(
-                                        " {}",
-                                        lines::marker_with(open, ascii).trim_end()
-                                    )),
+                            } else {
+                                let mark = format!(
+                                    "(#){}3 trees with no live agent",
+                                    lines::marker_with(open, ascii)
+                                );
+                                assert!(text.contains(&mark), "{mode:?}: {text}");
+                                assert_eq!(text.starts_with(&mark), hidden, "{mode:?}: {text}");
+                                assert_eq!(
+                                    text.split("3 trees")
+                                        .next()
+                                        .unwrap_or_default()
+                                        .matches(if ascii { ['>', 'v'] } else { ['▸', '▾'] })
+                                        .count(),
+                                    1,
                                     "{mode:?}: {text}"
                                 );
-                            } else {
-                                assert!(text.starts_with("  "), "{mode:?}: {text}");
                             }
                         }
                     }

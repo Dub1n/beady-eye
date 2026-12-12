@@ -30,6 +30,7 @@ use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 
+use crate::config::viewer_settings::{Draft, ObserverToggle};
 use crate::config::Config;
 
 use crate::app::due_after;
@@ -103,6 +104,7 @@ pub(crate) struct Reload {
     /// what leaves the notice up between one check and the next: the file
     /// still says what it said, so there is nothing new to say about it.
     said: Option<String>,
+    initially_missing_file: bool,
     /// The config this run is working to. Replaced only by a read that
     /// parses and says something new.
     in_force: Config,
@@ -122,9 +124,43 @@ impl Reload {
             every,
             at: due_after(now, every),
             said: None,
+            initially_missing_file: false,
             in_force,
             parses,
         }
+    }
+
+    pub(crate) fn with_initially_missing_file(mut self, missing: bool) -> Self {
+        self.initially_missing_file = missing;
+        self
+    }
+
+    pub(super) fn edit_settings(&self) -> anyhow::Result<Draft> {
+        Ok(Draft::open(&self.path)?)
+    }
+
+    pub(super) fn observer_toggle(&self, project: &str) -> anyhow::Result<ObserverToggle> {
+        Ok(ObserverToggle::open(&self.path, project)?)
+    }
+
+    pub(super) fn save_observer_toggle(
+        &mut self,
+        toggle: &ObserverToggle,
+        now: DateTime<Utc>,
+    ) -> anyhow::Result<()> {
+        toggle.save(|text| (self.parses)(text).map(drop))?;
+        self.at = Some(now);
+        Ok(())
+    }
+
+    pub(super) fn save_settings(
+        &mut self,
+        draft: &Draft,
+        now: DateTime<Utc>,
+    ) -> anyhow::Result<()> {
+        draft.save(|text| (self.parses)(text).map(drop))?;
+        self.at = Some(now);
+        Ok(())
     }
 
     /// How long until the config is next compared against the file, or
@@ -158,10 +194,19 @@ impl Reload {
     /// away is the case worth telling the reader about, and nothing here can
     /// tell the two apart at the instant it looks.
     fn reads(&mut self) -> Reloaded<'_> {
-        let Ok(text) = std::fs::read_to_string(&self.path) else {
-            self.said = None;
-            return Reloaded::Broken;
+        let text = match std::fs::read_to_string(&self.path) {
+            Ok(text) => text,
+            Err(error)
+                if self.initially_missing_file && error.kind() == std::io::ErrorKind::NotFound =>
+            {
+                return Reloaded::Untouched;
+            }
+            Err(_) => {
+                self.said = None;
+                return Reloaded::Broken;
+            }
         };
+        self.initially_missing_file = false;
         if self.said.as_deref() == Some(text.as_str()) {
             return Reloaded::Untouched;
         }

@@ -19,7 +19,7 @@ use std::sync::Arc;
 
 use crate::config;
 use crate::model::join::BeadKey;
-use crate::model::snapshot::{Node as Bead, Snapshot, TrackerState, Tree};
+use crate::model::snapshot::{Filter, HiddenTree, Node as Bead, Snapshot, TrackerState, Tree};
 use crate::model::tree::{Link, OrphanedDependency};
 use crate::model::types::Edge;
 use crate::view::draw::identity_widths;
@@ -216,6 +216,13 @@ enum Root<'a> {
     Absent(&'a Place, &'a TrackerState),
 }
 
+struct Grouping<'a> {
+    snapshot: &'a Snapshot,
+    rooted: &'a [Rooted],
+    row: &'a row::Layout,
+    visibility: Visibility<'a>,
+}
+
 /// Whether a group is drawn at all, which is whether the snapshot has put
 /// anything in it.
 pub(super) fn group_drawn(
@@ -224,7 +231,16 @@ pub(super) fn group_drawn(
     project: Option<&str>,
     rooted: &[Rooted],
 ) -> bool {
-    group_of(snapshot, kind, project, rooted).is_some()
+    match kind {
+        GroupKind::HiddenTrees => {
+            rooted.is_empty()
+                && snapshot
+                    .hidden_trees
+                    .iter()
+                    .any(|hidden| project == Some(hidden.project.as_str()))
+        }
+        _ => !group_items(snapshot, kind, project, rooted).is_empty(),
+    }
 }
 
 /// Whether a project's line is drawn: where anything hangs under it — a tree
@@ -353,34 +369,54 @@ pub(super) fn walked<'a>(snapshot: &'a Snapshot, rooted: &[Rooted]) -> Vec<(&'a 
     drawn
 }
 
-fn group_of(
-    snapshot: &Snapshot,
-    kind: GroupKind,
-    project: Option<&str>,
-    rooted: &[Rooted],
-) -> Option<Group> {
-    let (count, with_findings) = match kind {
-        // The group draws whole trees, and one bead is the only root there is
-        // while the forest is rooted at any.
-        GroupKind::HiddenTrees if !rooted.is_empty() => return None,
-        GroupKind::HiddenTrees => {
-            let hidden = snapshot
-                .hidden_trees
-                .iter()
-                .filter(|hidden| Some(hidden.project.as_str()) == project);
-            (
-                hidden.clone().count(),
-                hidden.filter(|hidden| hidden.findings).count(),
-            )
-        }
-        _ => (group_items(snapshot, kind, project, rooted).len(), 0),
-    };
-    (count > 0).then_some(Group {
-        kind,
-        project: project.map(str::to_string),
-        count,
-        with_findings,
-    })
+impl<'a> Grouping<'a> {
+    fn quiet<'project>(
+        &self,
+        project: Option<&'project str>,
+    ) -> impl Iterator<Item = (&'a HiddenTree, Option<&'a Arc<Tree>>)> + use<'a, 'project> {
+        let snapshot = self.snapshot;
+        let compact = self.row.compact;
+        let visibility = self.visibility;
+        snapshot.hidden_trees.iter().filter_map(move |hidden| {
+            if Some(hidden.project.as_str()) != project {
+                return None;
+            }
+            let tree = snapshot.shared_tree(&BeadKey {
+                project: hidden.project.clone(),
+                id: hidden.root.clone(),
+            });
+            tree.is_none_or(|tree| {
+                !compact
+                    || tree.beads.is_empty()
+                    || child_visible(tree, 0, &[], compact, visibility)
+            })
+            .then_some((hidden, tree))
+        })
+    }
+
+    fn group(&self, kind: GroupKind, project: Option<&str>) -> Option<Group> {
+        let (count, with_findings) = match kind {
+            // The group draws whole trees, and one bead is the only root there is
+            // while the forest is rooted at any.
+            GroupKind::HiddenTrees if !self.rooted.is_empty() => return None,
+            GroupKind::HiddenTrees => {
+                self.quiet(project)
+                    .fold((0, 0), |(count, findings), (hidden, _)| {
+                        (count + 1, findings + usize::from(hidden.findings))
+                    })
+            }
+            _ => (
+                group_items(self.snapshot, kind, project, self.rooted).len(),
+                0,
+            ),
+        };
+        (count > 0).then_some(Group {
+            kind,
+            project: project.map(str::to_string),
+            count,
+            with_findings,
+        })
+    }
 }
 
 /// Every group the snapshot could draw, in the order it draws them: each
@@ -656,6 +692,12 @@ impl<'a> Layout<'a> {
                 .trees
                 .iter()
                 .filter(|tree| tree.project == project)
+                .filter(|tree| {
+                    self.snapshot.filter == Filter::History
+                        || !self.row.compact
+                        || tree.beads.is_empty()
+                        || child_visible(tree, 0, &[], self.row.compact, self.visibility())
+                })
                 .map(|tree| Root::Tree(tree, None))
                 .collect()
         } else {
@@ -678,7 +720,15 @@ impl<'a> Layout<'a> {
         };
         let groups: Vec<Group> = GroupKind::UNDER_A_PROJECT
             .into_iter()
-            .filter_map(|kind| group_of(self.snapshot, kind, Some(&project), self.rooted))
+            .filter_map(|kind| {
+                Grouping {
+                    snapshot: self.snapshot,
+                    rooted: self.rooted,
+                    row: self.row,
+                    visibility: self.visibility(),
+                }
+                .group(kind, Some(&project))
+            })
             .collect();
         let mut entries = roots.len() + groups.len();
         let mut trunk = Vec::new();
@@ -741,24 +791,15 @@ impl<'a> Layout<'a> {
         }
         let children = match kind {
             GroupKind::HiddenTrees => {
-                let roots: Vec<_> = hidden_trees(self.snapshot, project.as_deref())
-                    .into_iter()
-                    .filter(|tree| {
-                        !self.row.compact
-                            || tree.beads.is_empty()
-                            || child_visible(
-                                tree,
-                                0,
-                                &[],
-                                true,
-                                Visibility {
-                                    fixtures: self.show_fixtures,
-                                    completed: self.show_completed,
-                                    preserve: self.preserve_completed,
-                                },
-                            )
-                    })
-                    .collect();
+                let roots: Vec<_> = Grouping {
+                    snapshot: self.snapshot,
+                    rooted: self.rooted,
+                    row: self.row,
+                    visibility: self.visibility(),
+                }
+                .quiet(project.as_deref())
+                .filter_map(|(_, tree)| tree)
+                .collect();
                 let count = roots.len();
                 roots
                     .into_iter()
@@ -804,7 +845,13 @@ impl<'a> Layout<'a> {
     /// The groups below the trees: what has no project line to hang under.
     fn draw_groups(&'a self, lines: &mut Vec<Node>) {
         for kind in GroupKind::BELOW_THE_TREES {
-            let Some(group) = group_of(self.snapshot, kind, None, self.rooted) else {
+            let Some(group) = (Grouping {
+                snapshot: self.snapshot,
+                rooted: self.rooted,
+                row: self.row,
+                visibility: self.visibility(),
+            })
+            .group(kind, None) else {
                 continue;
             };
             lines.push(self.draw_group(group, None, &mut Vec::new(), true));
@@ -1709,7 +1756,7 @@ fn with(at: usize, above: &[usize]) -> Vec<usize> {
     path
 }
 
-fn descendant_unfinished(tree: &Tree, at: usize, above: &[usize]) -> bool {
+pub(super) fn descendant_unfinished(tree: &Tree, at: usize, above: &[usize]) -> bool {
     let path = with(at, above);
     links_below(tree, at, above).into_iter().any(|link| {
         !tree.beads[link.bead].status.is_finished() || descendant_unfinished(tree, link.bead, &path)

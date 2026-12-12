@@ -16,7 +16,7 @@ A key `bdi` does not read is refused, and the refusal names the key and the
 table it was written in:
 
 ```
-unknown field `refresh_second`, expected one of `refresh_seconds`, `unanswered_after_seconds`, `tail_refresh_millis`, `wheel_notch_lines`
+unknown field `refresh_second`, expected one of `refresh_seconds`, `unanswered_after_seconds`, `tail_refresh_millis`, `wheel_notch_lines`, `double_click_millis`
 in `tui`
 ```
 
@@ -95,6 +95,7 @@ refresh_seconds = 30
 unanswered_after_seconds = 30
 tail_refresh_millis = 250
 wheel_notch_lines = 3
+double_click_millis = 200
 
 [theme]
 background = "light"
@@ -896,6 +897,25 @@ detents: the same flick covers three times the ground. Your terminal's own
 scroll multiplier cannot help here — a terminal neutralises it while a program
 is reading the mouse, so `bdi` sees one report per notch whatever you set it
 to.
+
+`double_click_millis` is the maximum gap between clicks on the same Viewer
+row that supports details. The default is `200`; `0` disables double-click
+without disabling click selection or folding.
+
+### Editing Viewer settings in the terminal
+
+Press `,` to open the Viewer settings drawer. Up/Down or Tab/Shift+Tab
+select a field; type a TOML value with normal text-editing keys. Use
+Alt+comma or paste to put a literal comma in a value, and Ctrl+U to clear
+the field. An empty value leaves a setting unset. Enter validates and
+saves the edits; Esc or comma leaves without saving. An invalid edit or
+a file changed by another editor leaves the draft open without writing.
+
+The drawer edits the file this Viewer uses, including an explicit
+`--config` file. When the default file doesn't exist it can create one
+containing just the settings you changed, leaving project discovery in
+place. Project entries, tracker/watcher routes, automatic gate settings,
+and OmO source settings are not editable here.
 
 ## `[theme]`
 

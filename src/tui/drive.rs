@@ -106,6 +106,12 @@ pub(super) enum Showing {
     Searching,
 }
 
+pub(super) enum SettingsEvent {
+    Pass,
+    Handled,
+    Quit,
+}
+
 /// What a click over the bead window came to.
 ///
 /// Three answers where a press usually gives two, because taking the window
@@ -130,6 +136,16 @@ pub(super) enum Landed {
 /// nothing about rows, and the view knows the rows and only the names of the
 /// keys it is handed.
 pub(super) trait View {
+    /// The settings drawer owns text input without changing the page behind it.
+    fn settings_event(
+        &mut self,
+        _event: &Event,
+        _showing: Showing,
+        _reload: Option<&mut Reload>,
+    ) -> SettingsEvent {
+        SettingsEvent::Pass
+    }
+
     /// Show a snapshot just collected, in place of the one on the screen.
     fn collected(&mut self, snapshot: Snapshot);
 
@@ -219,6 +235,11 @@ pub(super) trait View {
     /// the bindings never reach `apply`, and what the view says until the
     /// reader's next press has to go on their next press.
     fn pressed(&mut self) -> bool;
+
+    /// An ordinary forest click may be the second half of a gesture.
+    fn pointer_pressed(&mut self) -> bool {
+        self.pressed()
+    }
 
     /// Make whatever the last search step opened the reader's, so no later
     /// step shuts it.
@@ -508,17 +529,23 @@ pub(super) fn drive_with_pane_interval(
                 } else if matches!(event, Event::Collected(_) | Event::Redrawn(_)) {
                     pane_refresh.observed(std::time::Instant::now());
                 }
-                let Some(changed) = answered(
-                    view,
-                    &mut outstanding,
-                    &mut reading,
-                    &mut focus,
-                    &mut showing,
-                    event,
-                ) else {
-                    return Ok(());
-                };
-                changed
+                match view.settings_event(&event, showing, reload.as_mut()) {
+                    SettingsEvent::Quit => return Ok(()),
+                    SettingsEvent::Handled => true,
+                    SettingsEvent::Pass => {
+                        let Some(changed) = answered(
+                            view,
+                            &mut outstanding,
+                            &mut reading,
+                            &mut focus,
+                            &mut showing,
+                            event,
+                        ) else {
+                            return Ok(());
+                        };
+                        changed
+                    }
+                }
             }
         };
 
@@ -534,9 +561,8 @@ pub(super) fn drive_with_pane_interval(
         outstanding.sends(ask, now);
         pane_refresh.ask_if_due(std::time::Instant::now(), ask);
         view.reread(now);
-        // A run reading a config file looks at it here; a run that found no
-        // file to read has nothing to look at, and never will — the whole of
-        // what it is working to came from the directory it was started in.
+        // A run with a config path looks at it here. A successful settings
+        // save makes this check due immediately.
         let (noticed, interval) = looked_at(
             view,
             reload.as_mut(),
@@ -725,15 +751,20 @@ fn answered(
 ) -> Option<bool> {
     // Heard before the press is read, so a `y` pressed twice sets its line
     // on the foot after the first press has taken it off, not before.
-    let pressed = matches!(
-        event,
-        Event::Key(_)
-            | Event::Clicked(_)
-            | Event::CtrlClicked(_)
-            | Event::AltClicked(_)
-            | Event::Scrolled(_)
-    ) && view.pressed();
-    if keeps_what_is_open(&event, *showing) {
+    let pointer = *showing == Showing::Forest && matches!(event, Event::Clicked(_));
+    let pressed = if pointer {
+        view.pointer_pressed()
+    } else {
+        matches!(
+            event,
+            Event::Key(_)
+                | Event::Clicked(_)
+                | Event::CtrlClicked(_)
+                | Event::AltClicked(_)
+                | Event::Scrolled(_)
+        ) && view.pressed()
+    };
+    if !pointer && keeps_what_is_open(&event, *showing) {
         view.keep_what_is_open();
     }
     let changed = match event {
@@ -1146,6 +1177,8 @@ pub(super) mod tests {
         /// is counted, because a click and a notch are presses that reach no
         /// action at all.
         pressed_after: Vec<usize>,
+        /// The presses the loop distinguished as ordinary forest clicks.
+        pointer_pressed_after: Vec<usize>,
         /// How many times the loop made what a search step opened the
         /// reader's.
         kept: usize,
@@ -1274,6 +1307,12 @@ pub(super) mod tests {
             self.pressed_after
                 .push(self.applied.len() + self.clicked.len() + self.notched.len());
             self.pressing_changes
+        }
+
+        fn pointer_pressed(&mut self) -> bool {
+            self.pointer_pressed_after
+                .push(self.applied.len() + self.clicked.len() + self.notched.len());
+            self.pressed()
         }
 
         fn keep_what_is_open(&mut self) {
@@ -4376,11 +4415,12 @@ pub(super) mod tests {
             [0, 1, 2, 3],
             "a press is heard before the action it turns out to be"
         );
+        assert_eq!(view.pointer_pressed_after, [1]);
     }
 
-    /// Every key and click the reader presses makes what a search step opened
-    /// theirs, the ones that never reach `apply` included: `?` opens the
-    /// bindings and the key after it only closes them.
+    /// Non-search keys make what a search step opened the reader's, while a
+    /// forest click uses its pointer path so the screen can keep that fold
+    /// state alongside the click it may pair with.
     #[test]
     fn a_press_that_is_not_a_search_step_keeps_what_is_open() {
         let mut view = Recorder::default();
@@ -4402,7 +4442,8 @@ pub(super) mod tests {
         )
         .expect("the loop runs");
 
-        assert_eq!(view.kept, 4);
+        assert_eq!(view.kept, 3);
+        assert_eq!(view.pointer_pressed_after, [1]);
     }
 
     /// `n`, `N` and every key at the prompt are steps or close it, and `/`

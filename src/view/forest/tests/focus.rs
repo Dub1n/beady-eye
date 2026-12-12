@@ -1278,10 +1278,6 @@ fn a_refresh_that_closes_the_selected_bead_keeps_its_scope_and_selection() {
         Filter::CurrentWork,
     ));
 
-    assert_eq!(
-        forest.preserve_completed.as_ref(),
-        Some(&key("dunwich", "dun-7.1"))
-    );
     assert_eq!(cursor(&forest), selected.as_ref());
     assert!(forest.is_focused());
     assert!(sketch(&forest)
@@ -1322,6 +1318,30 @@ fn scope_cycle_reveals_and_hides_a_closed_root_without_recollection() {
     assert!(!sketch(&forest)
         .iter()
         .any(|line| line.contains("old harbour work")));
+}
+
+#[test]
+fn all_scope_hides_a_completed_root_until_z_shows_it() {
+    let closed = r#"[{"id":"hbr-99","title":"Invented old harbour work","status":"closed",
+                      "closed_at":"2026-08-28T09:00:00Z"}]"#;
+    let mut forest = flatten_compact(gather(
+        vec![tree_of("harbour", closed)],
+        Vec::new(),
+        Filter::All,
+    ));
+
+    assert!(!drawn_here(&forest, "Invented old harbour work"));
+    assert!(forest
+        .snapshot()
+        .collected
+        .iter()
+        .any(|tree| tree.root == "hbr-99"));
+
+    forest.apply(Action::ToggleCompleted);
+    assert!(drawn_here(&forest, "Invented old harbour work"));
+
+    forest.apply(Action::ToggleCompleted);
+    assert!(!drawn_here(&forest, "Invented old harbour work"));
 }
 
 /// Pure fixture roots remain in History's source data but are masked until x
@@ -1412,7 +1432,7 @@ fn compact_lazy_counts_match_eager_rows_under_both_visibility_toggles() {
 }
 
 #[test]
-fn closing_an_inspected_leaf_keeps_it_until_home_without_focus() {
+fn closing_an_inspected_leaf_hides_it_immediately_without_focus() {
     let source = r#"[
         {"id":"ctx-1","title":"context root","status":"open"},
         {"id":"ctx-1.1","title":"inspected leaf","status":"open",
@@ -1429,10 +1449,8 @@ fn closing_an_inspected_leaf_keeps_it_until_home_without_focus() {
     forest.apply(Action::ExpandForest);
     select_bead(&mut forest, "ctx-1.1");
     forest.refresh(snap(&source.replace("\"open\"", "\"closed\"")));
-    assert_eq!(cursor(&forest), Some(&key("dunwich", "ctx-1.1")));
-    assert_eq!(forest.lines().len(), forest.lines().iter().count());
-    forest.apply(Action::Home);
     assert!(!drawn_here(&forest, "inspected leaf"));
+    assert_eq!(forest.lines().len(), forest.lines().iter().count());
     assert_eq!(forest.snapshot().collected[0].beads.len(), 2);
 }
 
@@ -1503,6 +1521,32 @@ fn hiding_completed_after_refresh_does_not_pin_an_already_closed_selection() {
 }
 
 #[test]
+fn a_selected_open_row_disappears_when_refresh_reports_it_closed() {
+    let source = gather(
+        vec![tree_of(
+            "dunwich",
+            r#"[{"id":"hbr-1","title":"Survey the harbour","status":"open"}]"#,
+        )],
+        Vec::new(),
+        Filter::CurrentWork,
+    );
+    let mut forest = flatten_compact(source);
+    select_bead(&mut forest, "hbr-1");
+    let closed = gather(
+        vec![tree_of(
+            "dunwich",
+            r#"[{"id":"hbr-1","title":"Survey the harbour","status":"closed"}]"#,
+        )],
+        Vec::new(),
+        Filter::CurrentWork,
+    );
+
+    forest.refresh(closed);
+
+    assert!(!drawn_here(&forest, "Survey the harbour"));
+}
+
+#[test]
 fn all_toggle_returns_to_the_previous_scope_after_refresh() {
     for scope in [Filter::CurrentWork, Filter::Activity, Filter::LiveAgents] {
         let source = gather(vec![tree_of("dunwich", DUNWICH)], Vec::new(), scope);
@@ -1565,7 +1609,10 @@ fn completed_selection_can_be_collapsed_and_stays_collapsed_after_refresh() {
                     Filter::CurrentWork,
                 );
                 forest.refresh(refreshed.clone());
-                assert!(forest.preserve_completed.is_some());
+                assert!(
+                    drawn_here(&forest, "re-point the dish"),
+                    "completed ancestors of unfinished work remain visible"
+                );
                 forest.apply(Action::CollapseSubtree);
                 for refresh in [false, true] {
                     if refresh {

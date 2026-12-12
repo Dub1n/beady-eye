@@ -25,7 +25,9 @@ ID)` even when titles or tracker prefixes coincide.
 - Arrows expand/select child and collapse/select parent. Use Ctrl+Space or
   Alt+click to set a root in that bead's workspace, `F` to focus/restore,
   Backspace to reveal its parent (or leave workspace focus), and Home to
-  restore Current work. Click a workspace or group header to fold or unfold.
+  restore Current work. The first click selects a row; clicking an already
+  selected workspace or group header folds or unfolds it. A double-click
+  that opens details leaves its fold as it was before the pair.
   The Herdr launcher can start focused on its pane's project without limiting the
   collection. Explicit command-line scopes are unchanged.
 - `a` temporarily shows all trees; `z` toggles completed work within scope.
@@ -169,6 +171,37 @@ contains alternative palettes and investigations, not a promise of current
 contrast or an active redesign.
 
 ## Open work
+
+Workspace interaction and settings:
+
+- [x] Show status symbols in counted groups, with counts in the title.
+- [x] Count only quiet trees eligible for display and omit empty groups.
+- [x] Make completed rows respect the completed-work filter as soon as their
+  new status reaches the Viewer, without losing open descendants.
+- [x] Select before folding on click; undo provisional fold changes on a
+  double-click and make its interval a global Viewer setting.
+- [x] Edit and save global Viewer settings in a comma-opened drawer without
+  expanding unset defaults into the file or editing other limbs' settings.
+- [x] Confirm the per-workspace OmO observation toggle from workspace details.
+- [x] Keep local `bd` discoverable when the plugin entry is a standalone Viewer binary.
+
+Click a row to select it, then click it again to fold or unfold it. A
+double-click opens bead or workspace details without leaving behind a fold
+change. Change the click interval or other global Viewer preferences with
+`,`; the [settings reference](configuration.md#editing-viewer-settings-in-the-terminal)
+explains how to save or discard the draft.
+
+On a workspace details page, `m` asks whether to enable or disable live OmO
+observation for that workspace. Enter confirms; Esc cancels. This edits
+`observe_omo` in its existing `[[projects]]` entry (on by default), without
+installing an observer or changing stored Beads ownership. For a workspace
+found by directory discovery alone, add an explicit project entry before
+setting a workspace preference.
+
+If a standalone install replaces the plugin's `bin/bdi` wrapper, Herdr
+still applies the same project focus, optional changes socket, and local
+`bd` lookup when opening the pane. It runs the selected binary, not an older
+`bin/bdi-real` left beside it.
 
 - [x] Sync Herdr cold-start setup and CLI discovery without changing the shared standalone build or starting services.
 

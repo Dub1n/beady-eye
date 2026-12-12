@@ -225,4 +225,35 @@ pane </dev/null >"$tmp/pane-output" 2>&1 || status=$?
 [ "$status" -eq 2 ]
 grep -F 'changes-socket must name an absolute socket path' "$tmp/pane-output" >/dev/null
 
+# A standalone build replaces bin/bdi with an ELF. Simulate its ELF magic and
+# make the sibling bdi-real stale so the pane must launch the selected entry.
+printf '%s\n' "$socket" >"$HERDR_PLUGIN_CONFIG_DIR/changes-socket"
+cp "$tmp/bdi-real" "$repo/bin/bdi"
+cat >"$repo/bin/bdi-real" <<'EOF'
+#!/bin/sh
+echo stale sibling >&2
+exit 99
+EOF
+chmod +x "$repo/bin/bdi-real"
+cat >"$tmp/fake-bin/dd" <<'EOF'
+#!/bin/sh
+printf 'EL'
+EOF
+chmod +x "$tmp/fake-bin/dd"
+output="$(pane)"
+printf '%s\n' "$output" | grep -Fx "bd=$tmp/fake-bin/bd" >/dev/null
+printf '%s\n' "$output" | grep -Fx 'arg=<--start-in-project>' >/dev/null
+printf '%s\n' "$output" | grep -Fx 'arg=<--socket>' >/dev/null
+printf '%s\n' "$output" | grep -Fx "arg=<$socket>" >/dev/null
+if printf '%s\n' "$output" | grep -F 'stale sibling' >/dev/null; then
+  echo 'standalone launch used the stale bdi-real sibling' >&2
+  exit 1
+fi
+output="$(pane --version)"
+printf '%s\n' "$output" | grep -Fx 'arg=<--version>' >/dev/null
+if printf '%s\n' "$output" | grep -Ex 'arg=<--(socket|start-in-project)>' >/dev/null; then
+  echo 'standalone launch changed an explicit command line' >&2
+  exit 1
+fi
+
 echo 'startup shell fixtures passed'

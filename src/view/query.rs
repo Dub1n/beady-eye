@@ -28,6 +28,20 @@ pub enum Edited {
 }
 
 impl Query {
+    pub(crate) fn with_text(typed: String) -> Self {
+        let cursor = typed.len();
+        Self { typed, cursor }
+    }
+
+    pub(crate) fn at_cursor(&self) -> (&str, &str) {
+        self.typed.split_at(self.cursor)
+    }
+
+    pub(crate) fn insert_text(&mut self, text: &str) {
+        self.typed.insert_str(self.cursor, text);
+        self.cursor += text.len();
+    }
+
     pub fn typed(&self) -> &str {
         &self.typed
     }
@@ -42,8 +56,7 @@ impl Query {
         let (was, cursor) = (self.typed.clone(), self.cursor);
         match edit {
             Edit::Character(glyph) => {
-                self.typed.insert(self.cursor, glyph);
-                self.cursor += glyph.len_utf8();
+                self.insert_text(glyph.encode_utf8(&mut [0; 4]));
             }
             Edit::Back => self.cursor = self.previous(),
             Edit::Forward => self.cursor = self.next(),
@@ -65,7 +78,7 @@ impl Query {
     }
 
     fn before(&self) -> &str {
-        &self.typed[..self.cursor]
+        self.at_cursor().0
     }
 
     fn rub_out_to(&mut self, from: usize) {

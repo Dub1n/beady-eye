@@ -18,6 +18,7 @@ mod terminal;
 use std::time::{Duration, Instant};
 
 use terminal::driver::{Driven, GIVING_UP};
+use terminal::shims::ShimmedHerdr;
 use terminal::{a_home_naming_one_project, a_socket_of_its_own, contains};
 
 const ROWS: u16 = 40;
@@ -29,9 +30,8 @@ const COLS: u16 = 120;
 /// before the screen opens, so a `bdi` that has drawn this is a `bdi` whose
 /// config file has been read once already.
 ///
-/// It has to be that rather than anything a collection puts there: the
-/// build sandbox has no herdr and no tracker at the temp `HOME`, so the
-/// headings the other pty tests wait for never arrive.
+/// It has to be that rather than anything a collection puts there: this
+/// test has no tracker at the temporary `HOME`.
 const THE_FIRST_FRAME: &[u8] = "arkham".as_bytes();
 
 /// The notice, from `view::phrase`. Its first words rather than the whole
@@ -77,7 +77,12 @@ fn a_config_that_will_not_parse_leaves_the_running_one_standing_and_says_so() {
     let home = a_home_naming_one_project("config-reload");
     let config = home.join(".config/beady-eye/config.toml");
     let as_written = std::fs::read_to_string(&config).expect("the config is ours to read");
-    let environment = [a_socket_of_its_own(&home)];
+    // A Herdr failure competes for footer space and can legitimately
+    // shorten the config notice. Report no sessions without a failure.
+    let herdr = ShimmedHerdr::beside(&home);
+    herdr.runs(&[]);
+    let mut environment = herdr.environment();
+    environment.push(a_socket_of_its_own(&home));
 
     let mut bdi = Driven::bdi(ROWS, COLS, home, &environment);
     bdi.read_until(THE_FIRST_FRAME, GIVING_UP);
