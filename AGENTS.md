@@ -38,12 +38,20 @@ file supplements their layering, terminology, test and contribution rules.
 - Validate changed behaviours, Cargo formatting, tests and clippy. Run the Nix
   contribution checks when available; report unavailable checks explicitly.
   Empty GitHub check results are not a green CI verdict.
-- For this single-maintainer fork, use the standard main checkout by default,
-  syncing safely to origin/main with a fast-forward only when existing work is
-  unaffected. Publish verified commits directly by fast-forward, preserving useful
-  history. Use branches/worktrees for overlapping work, isolation, QA/CI/builds
-  or review. Integrate with a fast-forward or regular merge to retain meaningful
-  commits; use a PR when review, CI, audit or hosting requirements make it useful.
+- Use the standard `main` checkout by default. Prefer committing straightforward
+  one-off changes directly on `main` when they belong there and existing work
+  is unaffected. Sync with `origin/main` by fast-forward when safe.
+- After committing verified work that belongs on `main`, normally fast-forward
+  it into `main` if it was committed on a branch, then publish with a
+  fast-forward push. Keep work off `main` if it belongs elsewhere or if there
+  is a reason to hold `main` steady, such as conflicts, overlapping work, or
+  pending review, CI, or release coordination. Use a regular merge when
+  integration needs one and a PR when review, audit, CI, or hosting rules call
+  for it.
+- Use a branch or separate checkout only for a concrete need, such as isolating
+  overlapping edits, running QA or builds separately, or satisfying an
+  isolation requirement. Neither is required for routine work. Preserve
+  meaningful commits.
   Squash only noisy fixups or a coherent change whose intermediate history has
   no value, never automatically because branches are combined. Rebase unpublished
   work only when useful. Never force-push, rewrite shared history, discard others'
